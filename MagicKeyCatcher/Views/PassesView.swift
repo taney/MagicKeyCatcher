@@ -16,8 +16,7 @@ struct PassesView: View {
 
                 HStack {
                     Button(session.isSignedIn ? "Session active" : "Sign In") {
-                        session.isPresentingBrowser = true
-                        session.loadSelectParty()
+                        model.presentBrowser()
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Detect Passes") {
@@ -62,11 +61,6 @@ struct PassesView: View {
             .padding()
         }
         .navigationTitle("Passes")
-        .onChange(of: model.bookingDate) { _, newValue in
-            if newValue != nil {
-                session.isPresentingBrowser = true
-            }
-        }
     }
 }
 
@@ -82,15 +76,23 @@ struct DisneyBrowserSheet: View {
                 .ignoresSafeArea(edges: .bottom)
                 .navigationTitle(bookingDate == nil ? "Disney Sign In" : "Quick Book")
                 .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .bottom) {
+                    Text(session.syncStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(.ultraThinMaterial)
+                }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") {
-                            model.bookingDate = nil
+                            model.dismissBrowserFromUser()
                             dismiss()
                         }
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Reload") { session.loadSelectParty() }
+                        Button("Reload") { session.reloadBrowser() }
                     }
                     if let bookingDate {
                         ToolbarItem(placement: .bottomBar) {
@@ -106,7 +108,9 @@ struct DisneyBrowserSheet: View {
                     }
                 }
                 .task {
-                    session.loadSelectParty()
+                    session.setBrowserVisible(true)
+                    session.ensureBrowserReady()
+                    await session.captureVisibleBrowserState()
                     if let bookingDate {
                         try? await Task.sleep(nanoseconds: 1_200_000_000)
                         await session.runQuickBook(

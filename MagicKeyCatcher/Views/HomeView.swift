@@ -120,8 +120,7 @@ struct WatchlistRow: View {
             HStack {
                 if result?.verifiedAvailable == true {
                     Button("Book") {
-                        model.bookingDate = item.date
-                        model.session.isPresentingBrowser = true
+                        model.presentBrowser(bookingDate: item.date)
                     }
                     .buttonStyle(.borderedProminent)
                 }

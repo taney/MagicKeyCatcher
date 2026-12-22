@@ -43,6 +43,7 @@ final class AppModel: ObservableObject {
     @Published var selectedDate: String?
     @Published var bookingDate: String?
     @Published var companionStatus: String?
+    @Published var isBrowserPresented = false
 
     let session = DisneySessionController()
     private let store: PersistenceStore
@@ -57,9 +58,38 @@ final class AppModel: ObservableObject {
         self.passes = store.loadPasses()
         session.objectWillChange
             .sink { [weak self] _ in
-                self?.objectWillChange.send()
+                guard let self else { return }
+                // Session capture must never rewrite sheet presentation.
+                self.objectWillChange.send()
             }
             .store(in: &cancellables)
+    }
+
+    func presentBrowser(bookingDate: String? = nil) {
+        if let bookingDate {
+            self.bookingDate = bookingDate
+        }
+        session.setBrowserVisible(true)
+        session.ensureBrowserReady()
+        isBrowserPresented = true
+    }
+
+    func dismissBrowserFromUser() {
+        isBrowserPresented = false
+        session.setBrowserVisible(false)
+    }
+
+    func handleBrowserDismissedByUser() {
+        bookingDate = nil
+        session.setBrowserVisible(false)
+        if isBrowserPresented {
+            isBrowserPresented = false
+        }
+        Task {
+            await session.captureVisibleBrowserState()
+            mergeDetectedPasses()
+            await refresh(reason: "browser-dismissed")
+        }
     }
 
     var selectedPasses: [MagicKeyPass] {
@@ -180,6 +210,11 @@ final class AppModel: ObservableObject {
     }
 
     func refresh(reason: String) async {
+        if isBrowserPresented && reason != "browser-dismissed" {
+            await session.captureVisibleBrowserState()
+            mergeDetectedPasses()
+            return
+        }
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }

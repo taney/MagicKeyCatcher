@@ -71,8 +71,7 @@ struct CalendarWatchlistView: View {
                     .buttonStyle(.borderedProminent)
                     if result?.verifiedAvailable == true {
                         Button("Book") {
-                            model.bookingDate = selected
-                            model.session.isPresentingBrowser = true
+                            model.presentBrowser(bookingDate: selected)
                         }
                     }
                 } else {
@@ -188,8 +187,7 @@ struct CalendarWatchlistView: View {
                 .buttonStyle(.borderedProminent)
                 if result?.verifiedAvailable == true {
                     Button("Book") {
-                        model.bookingDate = selected
-                        model.session.isPresentingBrowser = true
+                        model.presentBrowser(bookingDate: selected)
                     }
                     .buttonStyle(.bordered)
                 }

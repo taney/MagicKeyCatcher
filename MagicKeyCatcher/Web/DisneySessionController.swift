@@ -7,51 +7,66 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var loginRequired = true
     @Published private(set) var detectedPasses: [MagicKeyPass] = []
     @Published private(set) var lastPageURL: String = DisneyURLs.selectParty.absoluteString
-    @Published var isPresentingBrowser = false
+    @Published private(set) var syncStatus = "Waiting for Disney session"
 
     let sessionWebView: WKWebView
     let browserWebView: WKWebView
     private var sessionLoadContinuation: CheckedContinuation<Void, Never>?
     private var browserLoadContinuation: CheckedContinuation<Void, Never>?
+    private var browserIsVisible = false
 
     override init() {
         sessionWebView = Self.makeWebView()
         browserWebView = Self.makeWebView()
         super.init()
         sessionWebView.navigationDelegate = self
+        sessionWebView.uiDelegate = self
         browserWebView.navigationDelegate = self
+        browserWebView.uiDelegate = self
         browserWebView.allowsBackForwardNavigationGestures = true
     }
 
     func prepareSession() {
-        if sessionWebView.url == nil {
+        if sessionWebView.url == nil && !browserIsVisible {
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
     }
 
-    func loadSelectParty() {
-        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
-        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+    func setBrowserVisible(_ visible: Bool) {
+        browserIsVisible = visible
     }
 
-    func refreshPartyDetection() async {
-        prepareSession()
-        await waitForSessionDocument()
-        do {
-            let raw = try await sessionWebView.evaluateJavaScript(DisneySessionScripts.detectParty)
-            applyDetection(raw)
-            await CookieSync.syncFromWebView()
-        } catch {
-            if detectedPasses.isEmpty {
-                loginRequired = true
-                isSignedIn = false
-            }
+    /// Loads the reservation page only when the browser has no document yet.
+    /// Never used as a side effect of login, cookie, pass, or calendar capture.
+    func ensureBrowserReady() {
+        if browserWebView.url == nil {
+            browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
     }
 
-    func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
+    func reloadBrowser() {
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+    }
+
+    func refreshPartyDetection() async {
+        if browserIsVisible {
+            await captureVisibleBrowserState()
+            return
+        }
         prepareSession()
         await waitForSessionDocument()
+        await capture(from: sessionWebView)
+    }
+
+    func captureVisibleBrowserState() async {
+        await capture(from: browserIsVisible ? browserWebView : sessionWebView)
+    }
+
+    func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
+        if !browserIsVisible {
+            prepareSession()
+            await waitForSessionDocument()
+        }
         await CookieSync.syncFromWebView()
 
         var calendars: [PassCalendar] = []
@@ -69,9 +84,7 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     func runQuickBook(visualIds: [String], date: String) async {
-        if browserWebView.url == nil {
-            browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
-        }
+        ensureBrowserReady()
         await waitForBrowserDocument()
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
         _ = try? await browserWebView.callAsyncJavaScript(
@@ -80,6 +93,28 @@ final class DisneySessionController: NSObject, ObservableObject {
             in: nil,
             contentWorld: .page
         )
+        await captureVisibleBrowserState()
+    }
+
+    /// Test seam: apply a detection payload without touching sheet presentation.
+    func ingestDetectionJSON(_ raw: String) {
+        applyDetection(raw)
+        updateSyncStatus()
+    }
+
+    private func capture(from webView: WKWebView) async {
+        do {
+            let raw = try await webView.evaluateJavaScript(DisneySessionScripts.detectParty)
+            applyDetection(raw)
+            await CookieSync.syncFromWebView()
+            updateSyncStatus()
+        } catch {
+            if detectedPasses.isEmpty && !browserIsVisible {
+                loginRequired = true
+                isSignedIn = false
+            }
+            updateSyncStatus()
+        }
     }
 
     private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -87,8 +122,9 @@ final class DisneySessionController: NSObject, ObservableObject {
         let payloadJSON = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
         let v2Query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
         let functionBody = DisneySessionScripts.fetchAvailability(payloadJSON: payloadJSON, v2Query: v2Query)
+        let webView = browserIsVisible ? browserWebView : sessionWebView
 
-        if let raw = try? await sessionWebView.callAsyncJavaScript(
+        if let raw = try? await webView.callAsyncJavaScript(
             "return await \(functionBody)",
             arguments: [:],
             in: nil,
@@ -155,6 +191,16 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
     }
 
+    private func updateSyncStatus() {
+        if isSignedIn && !detectedPasses.isEmpty {
+            syncStatus = "Signed in · \(detectedPasses.count) pass\(detectedPasses.count == 1 ? "" : "es") synced"
+        } else if isSignedIn {
+            syncStatus = "Signed in"
+        } else {
+            syncStatus = "Sign in to sync passes"
+        }
+    }
+
     private func waitForSessionDocument() async {
         if sessionWebView.isLoading {
             await withCheckedContinuation { continuation in
@@ -177,6 +223,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         let userScript = WKUserScript(
             source: DisneySessionScripts.bootstrap,
             injectionTime: .atDocumentStart,
@@ -194,10 +241,13 @@ extension DisneySessionController: WKNavigationDelegate {
         if webView === sessionWebView {
             sessionLoadContinuation?.resume()
             sessionLoadContinuation = nil
-            Task { await refreshPartyDetectionQuietly() }
+            if !browserIsVisible {
+                Task { await capture(from: sessionWebView) }
+            }
         } else {
             browserLoadContinuation?.resume()
             browserLoadContinuation = nil
+            Task { await captureVisibleBrowserState() }
         }
     }
 
@@ -209,6 +259,10 @@ extension DisneySessionController: WKNavigationDelegate {
         resume(for: webView)
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+
     private func resume(for webView: WKWebView) {
         if webView === sessionWebView {
             sessionLoadContinuation?.resume()
@@ -218,15 +272,19 @@ extension DisneySessionController: WKNavigationDelegate {
             browserLoadContinuation = nil
         }
     }
+}
 
-    private func refreshPartyDetectionQuietly() async {
-        do {
-            let raw = try await sessionWebView.evaluateJavaScript(DisneySessionScripts.detectParty)
-            applyDetection(raw)
-            await CookieSync.syncFromWebView()
-        } catch {
-            return
+extension DisneySessionController: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == false {
+            webView.load(navigationAction.request)
         }
+        return nil
     }
 }
 

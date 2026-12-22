@@ -13,8 +13,7 @@ struct SignInBanner: View {
                     .foregroundStyle(.secondary)
                 Button("Open Disney Account / Passes") {
                     model.selectedSection = .passes
-                    model.session.isPresentingBrowser = true
-                    model.session.loadSelectParty()
+                    model.presentBrowser()
                 }
                 .buttonStyle(.borderedProminent)
             }

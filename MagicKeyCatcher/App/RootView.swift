@@ -6,13 +6,17 @@ struct RootView: View {
 
     var body: some View {
         GeometryReader { proxy in
+            let useSplit = proxy.size.width >= DuoLayout.twoPaneMinimumWidth
             ZStack {
                 FullBleedBackground()
-                if proxy.size.width >= DuoLayout.twoPaneMinimumWidth {
-                    splitLayout
-                } else {
-                    compactTabs
-                }
+                compactTabs
+                    .opacity(useSplit ? 0 : 1)
+                    .allowsHitTesting(!useSplit)
+                    .accessibilityHidden(useSplit)
+                splitLayout
+                    .opacity(useSplit ? 1 : 0)
+                    .allowsHitTesting(useSplit)
+                    .accessibilityHidden(!useSplit)
                 HiddenSessionWebView(webView: session.sessionWebView)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
@@ -21,17 +25,13 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea(.container, edges: [])
-        .sheet(isPresented: $session.isPresentingBrowser, onDismiss: {
-            model.bookingDate = nil
-            Task {
-                await session.refreshPartyDetection()
-                model.mergeDetectedPasses()
-                await model.refresh(reason: "browser-dismissed")
-            }
+        .sheet(isPresented: $model.isBrowserPresented, onDismiss: {
+            model.handleBrowserDismissedByUser()
         }) {
             DisneyBrowserSheet(bookingDate: model.bookingDate)
                 .environmentObject(model)
                 .environmentObject(session)
+                .interactiveDismissDisabled(false)
         }
     }
 

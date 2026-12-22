@@ -26,9 +26,26 @@ struct HiddenSessionWebView: UIViewRepresentable {
 struct DisneyBrowserWebView: UIViewRepresentable {
     let webView: WKWebView
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator(webView: webView)
+    }
+
     func makeUIView(context: Context) -> WKWebView {
         webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        // Keep the same WKWebView instance. Recreating or swapping it would
+        // drop the Disney session and can collapse the presenting sheet.
+        if uiView !== webView {
+            return
+        }
+    }
+
+    final class Coordinator {
+        let webView: WKWebView
+        init(webView: WKWebView) {
+            self.webView = webView
+        }
+    }
 }
