@@ -45,14 +45,15 @@ final class AppModel: ObservableObject {
     @Published var companionStatus: String?
     @Published var isBrowserPresented = false
 
-    let session = DisneySessionController()
+    let session: DisneySessionController
     private let store: PersistenceStore
     private var pollTask: Task<Void, Never>?
     private var started = false
     private var cancellables = Set<AnyCancellable>()
 
-    init(store: PersistenceStore = .shared) {
+    init(store: PersistenceStore = .shared, liveSession: Bool = true) {
         self.store = store
+        self.session = DisneySessionController(liveWebViews: liveSession)
         self.settings = store.loadSettings()
         self.watchlist = store.loadWatchlist()
         self.passes = store.loadPasses()

@@ -9,24 +9,43 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var lastPageURL: String = DisneyURLs.selectParty.absoluteString
     @Published private(set) var syncStatus = "Waiting for Disney session"
 
-    let sessionWebView: WKWebView
-    let browserWebView: WKWebView
+    let liveWebViews: Bool
+    private var storedSessionWebView: WKWebView?
+    private var storedBrowserWebView: WKWebView?
     private var sessionLoadContinuation: CheckedContinuation<Void, Never>?
     private var browserLoadContinuation: CheckedContinuation<Void, Never>?
     private var browserIsVisible = false
 
-    override init() {
-        sessionWebView = Self.makeWebView()
-        browserWebView = Self.makeWebView()
+    var sessionWebView: WKWebView {
+        if let storedSessionWebView { return storedSessionWebView }
+        let webView = Self.makeWebView()
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        storedSessionWebView = webView
+        return webView
+    }
+
+    var browserWebView: WKWebView {
+        if let storedBrowserWebView { return storedBrowserWebView }
+        let webView = Self.makeWebView()
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        storedBrowserWebView = webView
+        return webView
+    }
+
+    init(liveWebViews: Bool = true) {
+        self.liveWebViews = liveWebViews
         super.init()
-        sessionWebView.navigationDelegate = self
-        sessionWebView.uiDelegate = self
-        browserWebView.navigationDelegate = self
-        browserWebView.uiDelegate = self
-        browserWebView.allowsBackForwardNavigationGestures = true
+        if liveWebViews {
+            _ = sessionWebView
+            _ = browserWebView
+        }
     }
 
     func prepareSession() {
+        guard liveWebViews else { return }
         if sessionWebView.url == nil && !browserIsVisible {
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
@@ -39,16 +58,19 @@ final class DisneySessionController: NSObject, ObservableObject {
     /// Loads the reservation page only when the browser has no document yet.
     /// Never used as a side effect of login, cookie, pass, or calendar capture.
     func ensureBrowserReady() {
+        guard liveWebViews else { return }
         if browserWebView.url == nil {
             browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
     }
 
     func reloadBrowser() {
+        guard liveWebViews else { return }
         browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
     }
 
     func refreshPartyDetection() async {
+        guard liveWebViews else { return }
         if browserIsVisible {
             await captureVisibleBrowserState()
             return
@@ -59,10 +81,12 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     func captureVisibleBrowserState() async {
+        guard liveWebViews else { return }
         await capture(from: browserIsVisible ? browserWebView : sessionWebView)
     }
 
     func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
+        guard liveWebViews else { return [] }
         if !browserIsVisible {
             prepareSession()
             await waitForSessionDocument()
@@ -84,6 +108,7 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     func runQuickBook(visualIds: [String], date: String) async {
+        guard liveWebViews else { return }
         ensureBrowserReady()
         await waitForBrowserDocument()
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
@@ -103,6 +128,7 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     private func capture(from webView: WKWebView) async {
+        guard liveWebViews else { return }
         do {
             let raw = try await webView.evaluateJavaScript(DisneySessionScripts.detectParty)
             applyDetection(raw)

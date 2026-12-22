@@ -21,9 +21,10 @@ final class BrowserPresentationTests: XCTestCase {
     }
 
     func testPassDetectionDoesNotDismissPresentedBrowser() {
-        let model = AppModel(store: store)
+        let model = makeOfflineModel()
         model.presentBrowser()
         XCTAssertTrue(model.isBrowserPresented)
+        XCTAssertFalse(model.session.liveWebViews)
 
         model.session.ingestDetectionJSON(Self.fourPassDetectionJSON)
         model.mergeDetectedPasses()
@@ -34,19 +35,21 @@ final class BrowserPresentationTests: XCTestCase {
     }
 
     func testCookieAndCalendarCaptureDoesNotDismissPresentedBrowser() async {
-        let model = AppModel(store: store)
+        let model = makeOfflineModel()
         model.presentBrowser()
 
-        await CookieSync.syncFromWebView()
-        await model.session.captureVisibleBrowserState()
         model.session.ingestDetectionJSON(Self.fourPassDetectionJSON)
+        model.mergeDetectedPasses()
+        await model.session.captureVisibleBrowserState()
         await model.refresh(reason: "poll")
 
         XCTAssertTrue(model.isBrowserPresented, "Cookie, session, and calendar capture must leave the sheet open")
+        XCTAssertEqual(model.passes.count, 4)
+        XCTAssertFalse(model.session.liveWebViews)
     }
 
     func testSignedInCalendarSnapshotDoesNotDismissPresentedBrowser() {
-        let model = AppModel(store: store)
+        let model = makeOfflineModel()
         model.presentBrowser()
         model.session.ingestDetectionJSON(Self.fourPassDetectionJSON)
         model.mergeDetectedPasses()
@@ -63,7 +66,7 @@ final class BrowserPresentationTests: XCTestCase {
     }
 
     func testOnlyExplicitUserDismissClearsPresentationFlag() {
-        let model = AppModel(store: store)
+        let model = makeOfflineModel()
         model.presentBrowser(bookingDate: "2027-01-11")
         XCTAssertTrue(model.isBrowserPresented)
 
@@ -73,6 +76,10 @@ final class BrowserPresentationTests: XCTestCase {
 
         model.dismissBrowserFromUser()
         XCTAssertFalse(model.isBrowserPresented)
+    }
+
+    private func makeOfflineModel() -> AppModel {
+        AppModel(store: store, liveSession: false)
     }
 
     private static let fourPassDetectionJSON = """
