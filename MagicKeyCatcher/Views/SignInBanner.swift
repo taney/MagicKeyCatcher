@@ -1,0 +1,59 @@
+import SwiftUI
+
+struct SignInBanner: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        if model.needsSignIn {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Sign In Required for Verified Pass Availability", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .font(.headline)
+                Text("Disney’s public blockout calendar can show a date as open even when your Magic Key party is sold out. Sign in once so MagicKeyCatcher can check every selected pass.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Open Disney Account / Passes") {
+                    model.selectedSection = .passes
+                    model.session.isPresentingBrowser = true
+                    model.session.loadSelectParty()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+}
+
+struct AvailabilityBadge: View {
+    let result: DateAvailabilityResult?
+
+    var body: some View {
+        let title = result?.badgeTitle ?? "Not checked"
+        let verified = result?.source == .verifiedSignedIn && result?.verifiedAvailable == true
+        let unverifiedOpen = result?.source == .publicCalendarUnverified && result?.publicCalendarAvailable == true
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(background(verified: verified, unverifiedOpen: unverifiedOpen), in: Capsule())
+            .foregroundStyle(verified ? Color.white : Color.primary)
+    }
+
+    private func background(verified: Bool, unverifiedOpen: Bool) -> Color {
+        if verified { return .green }
+        if unverifiedOpen { return .yellow.opacity(0.35) }
+        if result?.isFalsePositive == true { return .orange.opacity(0.35) }
+        return Color.secondary.opacity(0.15)
+    }
+}
+
+struct VersionFooter: View {
+    var body: some View {
+        Text("MagicKeyCatcher \(AppVersion.label)")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+    }
+}

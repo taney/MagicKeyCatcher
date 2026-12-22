@@ -1,0 +1,185 @@
+name: Build iOS IPA
+
+"on":
+  push:
+    branches:
+      - main
+      - "cursor/**"
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      build: ${{ steps.package.outputs.build }}
+      unsigned_ipa: ${{ steps.package.outputs.unsigned_ipa }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.1
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_27.1.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.1.app
+          else
+            XCODE_27="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "${XCODE_27}" ]; then
+              sudo xcode-select -s "${XCODE_27}"
+            else
+              echo "Xcode 27.x not found in /Applications; using the runner default."
+              ls -d /Applications/Xcode*.app || true
+            fi
+          fi
+          xcodebuild -version
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iphoneos SDK ${SDK_VERSION}"
+          echo "Selected $(xcode-select -p)"
+          case "${SDK_VERSION}" in
+            27.1*) ;;
+            *)
+              echo "Expected iphoneos27.1 SDK for native iPhone Duo full-screen, got ${SDK_VERSION}"
+              exit 1
+              ;;
+          esac
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Stamp build number
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          path = Path("project.yml")
+          text = path.read_text()
+          old = 'CURRENT_PROJECT_VERSION: "1"'
+          new = f'CURRENT_PROJECT_VERSION: "{os.environ["GITHUB_RUN_NUMBER"]}"'
+          if old not in text:
+              raise SystemExit("CURRENT_PROJECT_VERSION stamp target not found")
+          path.write_text(text.replace(old, new, 1))
+          print(new)
+          PY
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          SIM_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          if [ -z "${SIM_ID}" ]; then
+            echo "No available iPhone simulator"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcodebuild \
+            -project MagicKeyCatcher.xcodeproj \
+            -scheme MagicKeyCatcher \
+            -destination "id=${SIM_ID}" \
+            -derivedDataPath DerivedDataTests \
+            test
+
+      - name: Build unsigned Release app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MagicKeyCatcher.xcodeproj \
+            -scheme MagicKeyCatcher \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find DerivedData/Build/Products -name 'MagicKeyCatcher.app' -type d | head -n 1)"
+          if [ -z "${APP_PATH}" ]; then
+            echo "MagicKeyCatcher.app was not produced"
+            find DerivedData/Build/Products -maxdepth 4 -print
+            exit 1
+          fi
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "${APP_PATH}/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "${APP_PATH}/Info.plist")"
+          IPA_NAME="MagicKeyCatcher-v${VERSION}-b${BUILD}-unsigned.ipa"
+          rm -rf Payload "${IPA_NAME}"
+          mkdir -p Payload
+          cp -R "${APP_PATH}" Payload/MagicKeyCatcher.app
+          zip -qry "${IPA_NAME}" Payload
+          echo "IPA_NAME=${IPA_NAME}" >> "${GITHUB_ENV}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build=${BUILD}" >> "${GITHUB_OUTPUT}"
+          echo "unsigned_ipa=${IPA_NAME}" >> "${GITHUB_OUTPUT}"
+          ls -lh "${IPA_NAME}"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MagicKeyCatcher-unsigned-ipa
+          path: MagicKeyCatcher-v*-unsigned.ipa
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download unsigned IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: MagicKeyCatcher-unsigned-ipa
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          UNSIGNED_IPA: ${{ needs.build.outputs.unsigned_ipa }}
+        run: |
+          set -euo pipefail
+          {
+            echo "MagicKeyCatcher ${VERSION} build ${BUILD}"
+            echo
+            echo "- Version: \`${VERSION}\`"
+            echo "- Build: \`${BUILD}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Unsigned IPA: \`${UNSIGNED_IPA}\`"
+            echo
+            echo "Pass-first availability: dates are marked Verified Available only when every selected Magic Key pass can book them in a signed-in Disney session."
+            echo
+            echo "Download the \`.ipa\` asset directly. No zip wrapper is attached."
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}-b${{ needs.build.outputs.build }}
+          name: MagicKeyCatcher v${{ needs.build.outputs.version }} (build ${{ needs.build.outputs.build }})
+          body_path: release-notes.md
+          files: |
+            MagicKeyCatcher-v*-unsigned.ipa
+          fail_on_unmatched_files: true
+          prerelease: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v') }}
+          make_latest: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

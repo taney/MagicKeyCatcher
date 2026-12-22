@@ -1,0 +1,280 @@
+import Foundation
+import WebKit
+
+@MainActor
+final class DisneySessionController: NSObject, ObservableObject {
+    @Published private(set) var isSignedIn = false
+    @Published private(set) var loginRequired = true
+    @Published private(set) var detectedPasses: [MagicKeyPass] = []
+    @Published private(set) var lastPageURL: String = DisneyURLs.selectParty.absoluteString
+    @Published var isPresentingBrowser = false
+
+    let sessionWebView: WKWebView
+    let browserWebView: WKWebView
+    private var sessionLoadContinuation: CheckedContinuation<Void, Never>?
+    private var browserLoadContinuation: CheckedContinuation<Void, Never>?
+
+    override init() {
+        sessionWebView = Self.makeWebView()
+        browserWebView = Self.makeWebView()
+        super.init()
+        sessionWebView.navigationDelegate = self
+        browserWebView.navigationDelegate = self
+        browserWebView.allowsBackForwardNavigationGestures = true
+    }
+
+    func prepareSession() {
+        if sessionWebView.url == nil {
+            sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        }
+    }
+
+    func loadSelectParty() {
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+    }
+
+    func refreshPartyDetection() async {
+        prepareSession()
+        await waitForSessionDocument()
+        do {
+            let raw = try await sessionWebView.evaluateJavaScript(DisneySessionScripts.detectParty)
+            applyDetection(raw)
+            await CookieSync.syncFromWebView()
+        } catch {
+            if detectedPasses.isEmpty {
+                loginRequired = true
+                isSignedIn = false
+            }
+        }
+    }
+
+    func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
+        prepareSession()
+        await waitForSessionDocument()
+        await CookieSync.syncFromWebView()
+
+        var calendars: [PassCalendar] = []
+        for pass in passes {
+            let days = try await fetchAvailability(for: [pass], startDate: startDate, endDate: endDate)
+            calendars.append(
+                PassCalendar(
+                    visualId: pass.visualId,
+                    sku: pass.sku,
+                    days: Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0) })
+                )
+            )
+        }
+        return calendars
+    }
+
+    func runQuickBook(visualIds: [String], date: String) async {
+        if browserWebView.url == nil {
+            browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        }
+        await waitForBrowserDocument()
+        let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
+        _ = try? await browserWebView.callAsyncJavaScript(
+            "return await \(DisneySessionScripts.quickBook(visualIdsJSON: idsJSON, date: date))",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+    }
+
+    private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
+        let payload = AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate)
+        let payloadJSON = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
+        let v2Query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
+        let functionBody = DisneySessionScripts.fetchAvailability(payloadJSON: payloadJSON, v2Query: v2Query)
+
+        if let raw = try? await sessionWebView.callAsyncJavaScript(
+            "return await \(functionBody)",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ),
+           let envelope = decodeEnvelope(raw),
+           envelope.status >= 200, envelope.status < 300,
+           let data = envelope.body.data(using: .utf8),
+           let days = try? AvailabilityParser.parse(data: data),
+           !days.isEmpty {
+            return days
+        }
+
+        return try await SignedInAvailabilityClient.shared.fetch(
+            passes: passes,
+            startDate: startDate,
+            endDate: endDate
+        )
+    }
+
+    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String)? {
+        let text: String
+        if let string = raw as? String {
+            text = string
+        } else if let dict = raw as? [String: Any],
+                  let data = try? JSONSerialization.data(withJSONObject: dict),
+                  let string = String(data: data, encoding: .utf8) {
+            text = string
+        } else {
+            return nil
+        }
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let status = (json["status"] as? Int) ?? (json["status"] as? NSNumber)?.intValue ?? 0
+        let body = json["body"] as? String ?? ""
+        return (status, body)
+    }
+
+    private func applyDetection(_ raw: Any?) {
+        guard let string = raw as? String,
+              let data = string.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        isSignedIn = json["signedIn"] as? Bool ?? false
+        loginRequired = json["loginRequired"] as? Bool ?? !isSignedIn
+        lastPageURL = json["pageURL"] as? String ?? lastPageURL
+        let rawPasses = json["passes"] as? [[String: Any]] ?? []
+        detectedPasses = rawPasses.compactMap { item in
+            guard let visualId = item["visualId"] as? String, !visualId.isEmpty else { return nil }
+            return MagicKeyPass(
+                visualId: visualId,
+                sku: item["sku"] as? String ?? "",
+                displayName: item["displayName"] as? String ?? "Magic Key Pass",
+                passType: item["passType"] as? String ?? "",
+                isSelected: true
+            )
+        }
+        if !detectedPasses.isEmpty {
+            isSignedIn = true
+            loginRequired = false
+        }
+    }
+
+    private func waitForSessionDocument() async {
+        if sessionWebView.isLoading {
+            await withCheckedContinuation { continuation in
+                sessionLoadContinuation = continuation
+            }
+        }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+    }
+
+    private func waitForBrowserDocument() async {
+        if browserWebView.isLoading {
+            await withCheckedContinuation { continuation in
+                browserLoadContinuation = continuation
+            }
+        }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+    }
+
+    private static func makeWebView() -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let userScript = WKUserScript(
+            source: DisneySessionScripts.bootstrap,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        configuration.userContentController.addUserScript(userScript)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        return webView
+    }
+}
+
+extension DisneySessionController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === sessionWebView {
+            sessionLoadContinuation?.resume()
+            sessionLoadContinuation = nil
+            Task { await refreshPartyDetectionQuietly() }
+        } else {
+            browserLoadContinuation?.resume()
+            browserLoadContinuation = nil
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        resume(for: webView)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        resume(for: webView)
+    }
+
+    private func resume(for webView: WKWebView) {
+        if webView === sessionWebView {
+            sessionLoadContinuation?.resume()
+            sessionLoadContinuation = nil
+        } else {
+            browserLoadContinuation?.resume()
+            browserLoadContinuation = nil
+        }
+    }
+
+    private func refreshPartyDetectionQuietly() async {
+        do {
+            let raw = try await sessionWebView.evaluateJavaScript(DisneySessionScripts.detectParty)
+            applyDetection(raw)
+            await CookieSync.syncFromWebView()
+        } catch {
+            return
+        }
+    }
+}
+
+enum CookieSync {
+    @MainActor
+    static func syncFromWebView() async {
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                continuation.resume(returning: cookies)
+            }
+        }
+        cookies.forEach { HTTPCookieStorage.shared.setCookie($0) }
+    }
+}
+
+enum AvailabilityRequestFactory {
+    static func v3Payload(passes: [MagicKeyPass], startDate: String, endDate: String) -> [String: Any] {
+        let products: [[String: Any]] = Dictionary(grouping: passes, by: { $0.sku.isEmpty ? $0.visualId : $0.sku })
+            .map { sku, grouped in
+                ["sku": sku, "quantity": grouped.count]
+            }
+        let items: [[String: Any]] = passes.map { pass in
+            [
+                "sku": pass.sku.isEmpty ? pass.visualId : pass.sku,
+                "visualId": pass.visualId,
+                "quantity": 1
+            ]
+        }
+        return [
+            "startDate": startDate,
+            "endDate": endDate,
+            "enableNextYearPES": false,
+            "products": products,
+            "visualIds": passes.map(\.visualId),
+            "items": items
+        ]
+    }
+
+    static func v2Query(passes: [MagicKeyPass], startDate: String, endDate: String) -> String {
+        var parts: [String] = []
+        for pass in passes {
+            if !pass.sku.isEmpty {
+                parts.append("sku=\(pass.sku.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pass.sku)")
+            }
+            parts.append("visualIds=\(pass.visualId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pass.visualId)")
+        }
+        parts.append("availabilitiesStartDate=\(startDate)")
+        parts.append("availabilitiesEndDate=\(endDate)")
+        return parts.joined(separator: "&")
+    }
+}
