@@ -7,7 +7,7 @@ name: Build iOS IPA
       - "cursor/**"
     tags:
       - "v*"
-  pull_request:
+  # No pull_request trigger: pushes to cursor/** already build the PR head, and a duplicate xcode-27 job per commit kept timing out unacquired in the runner queue.
   workflow_dispatch:
 
 permissions:
