@@ -25,13 +25,19 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea(.container, edges: [])
-        .sheet(isPresented: $model.isBrowserPresented, onDismiss: {
-            model.handleBrowserDismissedByUser()
-        }) {
-            DisneyBrowserSheet(bookingDate: model.bookingDate)
-                .environmentObject(model)
-                .environmentObject(session)
-                .interactiveDismissDisabled(false)
+        .background {
+            DisneyBrowserModalPresenter(
+                isPresented: model.isBrowserPresented,
+                bookingDate: model.bookingDate,
+                model: model,
+                session: session,
+                onUserDismiss: {
+                    model.dismissBrowserFromUser()
+                    model.handleBrowserDismissedByUser()
+                }
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
         }
     }
 

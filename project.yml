@@ -28,7 +28,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: co.taney.magickeycatcher
         PRODUCT_NAME: MagicKeyCatcher
-        MARKETING_VERSION: "2.0.1"
+        MARKETING_VERSION: "2.0.2"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: MagicKeyCatcher/Info.plist
         GENERATE_INFOPLIST_FILE: NO

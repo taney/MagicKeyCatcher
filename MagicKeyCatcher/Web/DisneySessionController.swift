@@ -55,6 +55,12 @@ final class DisneySessionController: NSObject, ObservableObject {
         browserIsVisible = visible
     }
 
+    func noteNavigation(url: String?) {
+        if let url, !url.isEmpty {
+            lastPageURL = url
+        }
+    }
+
     /// Loads the reservation page only when the browser has no document yet.
     /// Never used as a side effect of login, cookie, pass, or calendar capture.
     func ensureBrowserReady() {
@@ -264,7 +270,8 @@ final class DisneySessionController: NSObject, ObservableObject {
 
 extension DisneySessionController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === sessionWebView {
+        noteNavigation(url: webView.url?.absoluteString)
+        if webView === storedSessionWebView {
             sessionLoadContinuation?.resume()
             sessionLoadContinuation = nil
             if !browserIsVisible {
@@ -275,6 +282,10 @@ extension DisneySessionController: WKNavigationDelegate {
             browserLoadContinuation = nil
             Task { await captureVisibleBrowserState() }
         }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        noteNavigation(url: webView.url?.absoluteString)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -290,7 +301,7 @@ extension DisneySessionController: WKNavigationDelegate {
     }
 
     private func resume(for webView: WKWebView) {
-        if webView === sessionWebView {
+        if webView === storedSessionWebView {
             sessionLoadContinuation?.resume()
             sessionLoadContinuation = nil
         } else {

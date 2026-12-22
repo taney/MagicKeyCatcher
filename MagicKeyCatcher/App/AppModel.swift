@@ -44,6 +44,7 @@ final class AppModel: ObservableObject {
     @Published var bookingDate: String?
     @Published var companionStatus: String?
     @Published var isBrowserPresented = false
+    private var browserGate = BrowserPresentationGate()
 
     let session: DisneySessionController
     private let store: PersistenceStore
@@ -60,8 +61,11 @@ final class AppModel: ObservableObject {
         session.objectWillChange
             .sink { [weak self] _ in
                 guard let self else { return }
-                // Session capture must never rewrite sheet presentation.
-                self.objectWillChange.send()
+                // While the Disney browser is open, session capture must not
+                // republish AppModel and rebuild the presenting hierarchy.
+                if !self.isBrowserPresented {
+                    self.objectWillChange.send()
+                }
             }
             .store(in: &cancellables)
     }
@@ -72,20 +76,35 @@ final class AppModel: ObservableObject {
         }
         session.setBrowserVisible(true)
         session.ensureBrowserReady()
+        browserGate.present()
         isBrowserPresented = true
     }
 
     func dismissBrowserFromUser() {
+        browserGate.userDidClose()
         isBrowserPresented = false
         session.setBrowserVisible(false)
     }
 
+    func noteBrowserNavigation(url: String?) {
+        browserGate.noteNavigation(url: url)
+        session.noteNavigation(url: url)
+    }
+
+    func noteBrowserCaptureOrRefresh() {
+        browserGate.noteCaptureOrRefresh()
+    }
+
     func handleBrowserDismissedByUser() {
+        let shouldRestore = browserGate.presentationEnded()
+        if shouldRestore {
+            session.setBrowserVisible(true)
+            isBrowserPresented = true
+            return
+        }
         bookingDate = nil
         session.setBrowserVisible(false)
-        if isBrowserPresented {
-            isBrowserPresented = false
-        }
+        isBrowserPresented = false
         Task {
             await session.captureVisibleBrowserState()
             mergeDetectedPasses()
@@ -212,6 +231,7 @@ final class AppModel: ObservableObject {
 
     func refresh(reason: String) async {
         if isBrowserPresented && reason != "browser-dismissed" {
+            noteBrowserCaptureOrRefresh()
             await session.captureVisibleBrowserState()
             mergeDetectedPasses()
             return

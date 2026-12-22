@@ -65,6 +65,36 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertTrue(model.isBrowserPresented)
     }
 
+    func testCalendarNavigationAndSpuriousDismissDoNotCloseBrowser() {
+        let model = makeOfflineModel()
+        model.presentBrowser()
+
+        model.noteBrowserNavigation(url: "https://disneyland.disney.go.com/entry-reservation/add/select-party")
+        model.session.ingestDetectionJSON(Self.fourPassDetectionJSON)
+        model.mergeDetectedPasses()
+        model.noteBrowserNavigation(url: "https://disneyland.disney.go.com/entry-reservation/add/calendar")
+        model.noteBrowserCaptureOrRefresh()
+        model.handleBrowserDismissedByUser()
+
+        XCTAssertTrue(model.isBrowserPresented, "Calendar navigation and a non-user dismiss must leave the browser open")
+        XCTAssertEqual(model.session.lastPageURL, "https://disneyland.disney.go.com/entry-reservation/add/calendar")
+    }
+
+    func testPresentationGateIgnoresNavigationTimersAndCapture() {
+        var gate = BrowserPresentationGate()
+        gate.present()
+        gate.noteNavigation(url: "https://disneyland.disney.go.com/entry-reservation/add/calendar?month=2027-01")
+        gate.noteCaptureOrRefresh()
+        XCTAssertTrue(gate.isPresented)
+        XCTAssertTrue(gate.presentationEnded(), "A close without a user action must restore presentation")
+        XCTAssertTrue(gate.isPresented)
+
+        gate.userDidClose()
+        XCTAssertFalse(gate.isPresented)
+        XCTAssertFalse(gate.presentationEnded())
+        XCTAssertFalse(gate.isPresented)
+    }
+
     func testOnlyExplicitUserDismissClearsPresentationFlag() {
         let model = makeOfflineModel()
         model.presentBrowser(bookingDate: "2027-01-11")

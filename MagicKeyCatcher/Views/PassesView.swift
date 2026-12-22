@@ -67,7 +67,6 @@ struct PassesView: View {
 struct DisneyBrowserSheet: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var session: DisneySessionController
-    @Environment(\.dismiss) private var dismiss
     let bookingDate: String?
 
     var body: some View {
@@ -88,7 +87,6 @@ struct DisneyBrowserSheet: View {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") {
                             model.dismissBrowserFromUser()
-                            dismiss()
                         }
                     }
                     ToolbarItem(placement: .primaryAction) {
