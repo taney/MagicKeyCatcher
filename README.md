@@ -2,7 +2,7 @@
 
 Native SwiftUI Disneyland Magic Key reservation availability monitor and quick-booker for iPhone and iPhone Duo.
 
-**Version 2.0.7** rebuilds availability around your signed-in Magic Key party. The Calendar tab loads the visible month’s availability and blockout status, and Settings includes Disneyland-inspired themes. v2.0.6 fixed the lag in v2.0.5, where a hidden 1.5-second page-scan loop kept re-storing unchanged passes and rewriting app state every second or two even though the refresh interval was set to 60 seconds. The timer loop is gone, unchanged pass captures are ignored, and polling waits for the configured refresh interval. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
+**Version 2.0.7 (build 21)** rebuilds availability around your signed-in Magic Key party. The Calendar tab loads public Magic Key calendar availability when it opens, when you change months, and when you tap refresh, so you can see which dates are Available, Sold Out, or Blocked Out. Settings includes Disneyland-inspired themes, with **Castle Night** as the default in place of the old orange, brown, and yellow accents. v2.0.6 fixed the lag in v2.0.5, where a hidden 1.5-second page-scan loop kept re-storing unchanged passes and rewriting app state every second or two even though the refresh interval was set to 60 seconds. The timer loop is gone, unchanged pass captures are ignored, and polling waits for the configured refresh interval. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
 
 MagicKeyCatcher is unofficial and is not affiliated with The Walt Disney Company.
 
@@ -36,6 +36,8 @@ If you are signed out or the Disney session expires, the home screen shows **Sig
 - **Verbose Log** in Settings → Diagnostics & Activity Log, with a Verbose logging toggle plus **Copy Log** and **Clear Log**; cookies, tokens, and passwords are redacted
 - Watch, Passes, and the background poller share one Disney session state, so saved passes keep the session marked active
 - Watch dates stay on the list until midnight Pacific Time instead of disappearing when UTC rolls to the next day
+- **Calendar availability (v2.0.7):** the Calendar tab loads the public Magic Key calendar on open, on month change, and on refresh. It fetches several months at once and caches them for your pass type, so changing months reuses the cached data and there is no polling loop. Each day is marked **Available** (with DL, DCA, or Both), **Sold Out**, **Blocked Out** (struck through), **Past**, or **Not Checked**, with a legend and a retry banner if the calendar cannot be loaded. Public calendar colors stay unverified until a signed-in pass check confirms the date
+- **Disneyland-inspired themes (v2.0.7):** Settings → Appearance offers **Castle Night** (default, replacing the orange/brown/yellow accents), **Fantasyland**, **Tomorrowland**, **Haunted Mansion**, and **Main Street Classic**; the choice is saved on the device
 - **Lag fix (v2.0.6):** no repeating 1.5-second pass scan; duplicate pass captures no longer rewrite state or spam `Pass scan stored` lines in the Verbose Log; activity log saves are debounced and written off the main thread; the Verbose Log uses a lazy list so it stays responsive
 
 ## Requirements
@@ -60,7 +62,7 @@ The app uses no third-party Swift packages.
 
 GitHub Actions builds an unsigned IPA named `MagicKeyCatcher-v<version>-b<build>-unsigned.ipa` and attaches that `.ipa` directly to the release (no zip wrapper).
 
-Latest build: [MagicKeyCatcher v2.0.6 (build 20)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.6-b20) — [MagicKeyCatcher-v2.0.6-b20-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.6-b20/MagicKeyCatcher-v2.0.6-b20-unsigned.ipa) (4,091,540 bytes)
+Latest build: [MagicKeyCatcher v2.0.7 (build 21)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.7-b21) — [MagicKeyCatcher-v2.0.7-b21-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.7-b21/MagicKeyCatcher-v2.0.7-b21-unsigned.ipa) (4,129,475 bytes)
 
 1. Download the `.ipa` from the latest GitHub Release.
 2. Install it with AltStore, Sideloadly, or another IPA installer you already use.
@@ -96,6 +98,7 @@ Unit tests cover:
 - Pacific Time same-day watchlist pruning
 - status monitor text and activity log redaction with ring-buffer limit
 - duplicate pass captures leaving stored passes unchanged and poll scheduling that respects the refresh interval
+- Calendar day states (Available by park filter, Sold Out, Blocked Out, Past) and the Castle Night default theme with saved theme selection
 
 ```bash
 xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPhone 16' test
@@ -107,6 +110,7 @@ Disney credentials stay in the on-device WebKit cookie store. Pass identifiers a
 
 ## Changelog
 
+- **v2.0.7 (build 21):** Calendar tab loads public Magic Key calendar availability on open, month change, and refresh (cached per pass type, no polling loop) and marks each day Available, Sold Out, Blocked Out, Past, or Not Checked, with a retry banner on load failure; Disneyland-inspired theme picker in Settings with Castle Night as the default in place of orange/brown/yellow, plus Fantasyland, Tomorrowland, Haunted Mansion, and Main Street Classic.
 - **v2.0.6 (build 20):** Fixes the v2.0.5 lag. Removed the 1.5-second DOM pass-scan loop and its mutation observer; unchanged pass captures and sign-in status no longer republish state or log `Pass scan stored` every second or two; scheduled polls are skipped until the configured refresh interval (for example 60 seconds) has elapsed; activity log persistence is debounced and moved to a background queue; the Verbose Log screen renders with a lazy list.
 - **v2.0.5 (build 19):** Watch, Passes, and the poller share one Disney session state; watch dates stay until midnight Pacific Time; single-line status monitor on the Watch screen; Verbose Log in Settings with redaction; bearer tokens are fully redacted in the log.
 - **v2.0.4 (build 17):** Pass capture scans frames and shadow roots and tolerates the `Age 3+` line; **Scan Page Now** in the Disney sheet; empty scans no longer mark the session expired.
