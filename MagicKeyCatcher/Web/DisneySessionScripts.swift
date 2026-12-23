@@ -6,7 +6,7 @@ enum DisneyURLs {
     static let publicCalendarBase = "https://disneyland.disney.go.com/passes/blockout-dates/api/get-availability/"
     static let availabilityV3 = "https://cme-dlr.wdprapps.disney.com/availability/api/v3/availabilities"
     static let availabilityV2 = "https://cme-dlr.wdprapps.disney.com/availability/api/v2/availabilities/"
-    static let clientToken = "https://disneyland.disney.go.com/com-shared/api/get-token/"
+    static let clientToken = "https://disneyland.disney.go.com/profile-api/authentication/get-client-token/"
 }
 
 enum DisneySessionScripts {
@@ -14,7 +14,15 @@ enum DisneySessionScripts {
     (function() {
       if (window.__mkcBootstrapped) { return; }
       window.__mkcBootstrapped = true;
-      window.__mkcCaptured = window.__mkcCaptured || { passes: [], lastAvailability: null, lastParty: null };
+      window.__mkcCaptured = window.__mkcCaptured || { passes: [], lastAvailability: null, lastParty: null, signedIn: false };
+
+      function postCapture() {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mkcCapture) {
+            window.webkit.messageHandlers.mkcCapture.postMessage(JSON.stringify(window.__mkcCaptured));
+          }
+        } catch (e) {}
+      }
 
       function rememberPasses(payload) {
         try {
@@ -23,10 +31,10 @@ enum DisneySessionScripts {
             if (!node) return;
             if (Array.isArray(node)) { node.forEach(walk); return; }
             if (typeof node !== 'object') return;
-            const visualId = node.visualId || node.visualID || node.entitlementId || node.passId;
+            const visualId = node.visualId || node.visualID || node.entitlementId || node.passId || node.ticketVisualId;
             const sku = node.sku || node.productSku || node.productId || '';
-            const name = node.guestName || node.name || node.displayName || node.passholderName || '';
-            const passType = node.passType || node.productType || node.ticketType || node.skuName || '';
+            const name = node.guestName || node.passholderName || node.displayName || [node.firstName || node.guestFirstName, node.lastName || node.guestLastName].filter(Boolean).join(' ') || node.name || '';
+            const passType = node.passType || node.productType || node.ticketType || node.skuName || node.productName || '';
             if (visualId) {
               found.push({ visualId: String(visualId), sku: String(sku || ''), displayName: String(name || 'Magic Key Pass'), passType: String(passType || '') });
             }
@@ -37,6 +45,24 @@ enum DisneySessionScripts {
           const map = {};
           existing.concat(found).forEach((item) => { if (item.visualId) map[item.visualId] = item; });
           window.__mkcCaptured.passes = Object.keys(map).map((key) => map[key]);
+          if (found.length) { postCapture(); }
+        } catch (e) {}
+      }
+
+      function inspectBody(url, text) {
+        try {
+          if (!text) return;
+          const trimmed = String(text).trim();
+          if (trimmed[0] !== '{' && trimmed[0] !== '[') return;
+          const json = JSON.parse(trimmed);
+          rememberPasses(json);
+          const lower = String(url || '').toLowerCase();
+          if (lower.indexOf('availabilit') !== -1) {
+            window.__mkcCaptured.lastAvailability = json;
+          }
+          if (lower.indexOf('party') !== -1 || lower.indexOf('guest') !== -1 || lower.indexOf('entitlement') !== -1 || lower.indexOf('pass') !== -1 || lower.indexOf('reservation') !== -1) {
+            window.__mkcCaptured.lastParty = json;
+          }
         } catch (e) {}
       }
 
@@ -46,20 +72,35 @@ enum DisneySessionScripts {
         try {
           const url = String(arguments[0] && arguments[0].url ? arguments[0].url : arguments[0] || '');
           const clone = response.clone();
-          const text = await clone.text();
-          if (text && (text[0] === '{' || text[0] === '[')) {
-            const json = JSON.parse(text);
-            rememberPasses(json);
-            if (url.indexOf('availabilit') !== -1) {
-              window.__mkcCaptured.lastAvailability = json;
-            }
-            if (url.indexOf('party') !== -1 || url.indexOf('entitlement') !== -1 || url.indexOf('pass') !== -1) {
-              window.__mkcCaptured.lastParty = json;
-            }
-          }
+          inspectBody(url, await clone.text());
         } catch (e) {}
         return response;
       };
+
+      const originalOpen = XMLHttpRequest.prototype.open;
+      const originalSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__mkcUrl = url;
+        return originalOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        this.addEventListener('load', function() {
+          inspectBody(this.__mkcUrl || '', this.responseText || '');
+        });
+        return originalSend.apply(this, arguments);
+      };
+
+      const observer = new MutationObserver(function() { postCapture(); });
+      const startObserving = function() {
+        if (document.documentElement) {
+          observer.observe(document.documentElement, { childList: true, subtree: true });
+        }
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startObserving);
+      } else {
+        startObserving();
+      }
     })();
     """
 
@@ -75,8 +116,16 @@ enum DisneySessionScripts {
         passes.push({
           visualId: id,
           sku: sku ? String(sku) : '',
-          displayName: name ? String(name) : 'Magic Key Pass',
+          displayName: name ? String(name).replace(/\\s+/g, ' ').trim().slice(0, 80) : 'Magic Key Pass',
           passType: passType ? String(passType) : ''
+        });
+      }
+
+      function walk(root, visit) {
+        visit(root);
+        const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+        nodes.forEach((node) => {
+          if (node.shadowRoot) { walk(node.shadowRoot, visit); }
         });
       }
 
@@ -84,37 +133,77 @@ enum DisneySessionScripts {
         add(item.visualId, item.sku, item.displayName, item.passType);
       });
 
-      const attrNodes = document.querySelectorAll('[data-visual-id], [data-visualid], [visualid], [data-entitlement-id]');
-      attrNodes.forEach((node) => {
-        add(
-          node.getAttribute('data-visual-id') || node.getAttribute('data-visualid') || node.getAttribute('visualid') || node.getAttribute('data-entitlement-id'),
-          node.getAttribute('data-sku') || node.getAttribute('sku') || '',
-          (node.getAttribute('aria-label') || node.textContent || '').trim().slice(0, 80),
-          node.getAttribute('data-pass-type') || ''
-        );
+      walk(document, (root) => {
+        if (!root.querySelectorAll) return;
+        root.querySelectorAll('[data-visual-id], [data-visualid], [visualid], [data-entitlement-id], com-checkbox, [role="checkbox"]').forEach((node) => {
+          const visual = node.getAttribute('data-visual-id') || node.getAttribute('data-visualid') || node.getAttribute('visualid') || node.getAttribute('data-entitlement-id') || '';
+          const text = (node.getAttribute('aria-label') || node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (visual) {
+            add(visual, node.getAttribute('data-sku') || node.getAttribute('sku') || '', text, node.getAttribute('data-pass-type') || '');
+          }
+        });
+        root.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+          const host = input.getRootNode && input.getRootNode().host;
+          const rootNode = input.closest('label, li, article, section, div, com-checkbox') || host || input.parentElement;
+          const text = ((rootNode && (rootNode.innerText || rootNode.textContent)) || input.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+          const visual = input.getAttribute('data-visual-id') || (host && (host.getAttribute('data-visual-id') || host.getAttribute('visualid'))) || '';
+          if (visual) {
+            add(visual, input.getAttribute('data-sku') || '', text, '');
+          }
+        });
       });
 
-      document.querySelectorAll('input[type="checkbox"]').forEach((input) => {
-        const root = input.closest('label, li, article, section, div') || input.parentElement;
-        const text = ((root && root.innerText) || input.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
-        const visual = input.getAttribute('data-visual-id') || input.value || '';
-        const looksLikeId = /^[A-Za-z0-9_-]{6,}$/.test(visual);
-        if (looksLikeId || /magic key|pass|inspire|believe|enchant|imagine/i.test(text)) {
-          add(looksLikeId ? visual : (input.id || text), input.getAttribute('data-sku') || '', text.slice(0, 80), '');
+      if (!passes.length) {
+        const bodyText = (document.body && document.body.innerText) || '';
+        if (/create your party/i.test(bodyText)) {
+          const lines = bodyText.split(/\\n+/).map((line) => line.trim()).filter(Boolean);
+          lines.forEach((line, index) => {
+            const next = lines[index + 1] || '';
+            const looksLikeName = /^[A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+$/.test(line);
+            const looksLikePass = /magic key|inspire|believe|enchant|imagine|pass/i.test(next);
+            if (looksLikeName && looksLikePass) {
+              add('party-' + (index + 1) + '-' + line.toLowerCase().replace(/\\s+/g, '-'), '', line, next);
+            }
+          });
         }
-      });
+      }
 
+      const cookie = document.cookie || '';
+      const cookieSignedIn = /(?:^|; )(?:pep_oauth_token|pep_oauth_refresh_token|AUTH_TOKEN|access_token)=/.test(cookie);
       const bodyText = (document.body && document.body.innerText) || '';
       const hasPassword = !!document.querySelector('input[type="password"]');
       const hasOneId = !!document.querySelector('iframe[id*="oneid"], iframe[src*="registerdisney"], iframe[src*="cdn.registerdisney"]');
-      const signedInHint = /sign out|log out|my magic key|select party|party members/i.test(bodyText) || passes.length > 0;
-      const loginRequired = hasPassword || hasOneId || (/sign in|log in/i.test(bodyText) && !signedInHint);
+      const partyVisible = /create your party|select party|party members/i.test(bodyText) || passes.length > 0;
+      const signedIn = cookieSignedIn || partyVisible || !!(window.__mkcCaptured && window.__mkcCaptured.signedIn);
+      const loginRequired = !signedIn && (hasPassword || hasOneId || /sign in|log in/i.test(bodyText));
       return JSON.stringify({
-        signedIn: !loginRequired && signedInHint,
+        signedIn: signedIn,
         loginRequired: loginRequired,
         passes: passes,
         pageURL: location.href
       });
+    })();
+    """
+
+    static let probePartyAPIs = """
+    (async function() {
+      const endpoints = [
+        '/entry-reservation/api/guests',
+        '/entry-reservation/api/party',
+        '/entry-reservation/api/eligible-guests',
+        '/admission/api/lexicon-view-assembler-service/dlr/tickets/product-instances/relationships/'
+      ];
+      const collected = [];
+      for (const endpoint of endpoints) {
+        try {
+          const response = await fetch(endpoint, { credentials: 'include', headers: { 'Accept': 'application/json' } });
+          const text = await response.text();
+          if (text && (text.trim()[0] === '{' || text.trim()[0] === '[')) {
+            collected.push(text);
+          }
+        } catch (e) {}
+      }
+      return JSON.stringify(collected);
     })();
     """
 

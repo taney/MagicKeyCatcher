@@ -8,6 +8,7 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var detectedPasses: [MagicKeyPass] = []
     @Published private(set) var lastPageURL: String = DisneyURLs.selectParty.absoluteString
     @Published private(set) var syncStatus = "Waiting for Disney session"
+    @Published private(set) var lastCaptureError: String?
 
     let liveWebViews: Bool
     private var storedSessionWebView: WKWebView?
@@ -18,7 +19,7 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     var sessionWebView: WKWebView {
         if let storedSessionWebView { return storedSessionWebView }
-        let webView = Self.makeWebView()
+        let webView = Self.makeWebView(handler: self)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         storedSessionWebView = webView
@@ -27,7 +28,7 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     var browserWebView: WKWebView {
         if let storedBrowserWebView { return storedBrowserWebView }
-        let webView = Self.makeWebView()
+        let webView = Self.makeWebView(handler: self)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -88,7 +89,12 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func captureVisibleBrowserState() async {
         guard liveWebViews else { return }
-        await capture(from: browserIsVisible ? browserWebView : sessionWebView)
+        let webView = browserIsVisible ? browserWebView : sessionWebView
+        for attempt in 0..<4 {
+            await capture(from: webView)
+            if !detectedPasses.isEmpty { return }
+            try? await Task.sleep(nanoseconds: UInt64(400_000_000 * (attempt + 1)))
+        }
     }
 
     func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
@@ -133,20 +139,72 @@ final class DisneySessionController: NSObject, ObservableObject {
         updateSyncStatus()
     }
 
+    func ingestAPIJSON(_ raw: String) {
+        mergePasses(PassCaptureParser.parseAPIJSON(raw))
+        updateSyncStatus()
+    }
+
+    func ingestPartyHTML(_ html: String) {
+        mergePasses(PassCaptureParser.parsePartyHTML(html))
+        if !detectedPasses.isEmpty {
+            isSignedIn = true
+            loginRequired = false
+        }
+        updateSyncStatus()
+    }
+
+    func applyCookieSignedIn(_ signedIn: Bool) {
+        if signedIn {
+            isSignedIn = true
+            loginRequired = false
+        }
+        updateSyncStatus()
+    }
+
     private func capture(from webView: WKWebView) async {
         guard liveWebViews else { return }
         do {
-            let raw = try await webView.evaluateJavaScript(DisneySessionScripts.detectParty)
-            applyDetection(raw)
+            if let raw = try await webView.evaluateJavaScript(DisneySessionScripts.detectParty) as? String {
+                applyDetection(raw)
+            }
+            if detectedPasses.isEmpty,
+               let probe = try? await webView.callAsyncJavaScript(
+                "return await \(DisneySessionScripts.probePartyAPIs)",
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+               ) as? String,
+               let data = probe.data(using: .utf8),
+               let bodies = try? JSONSerialization.jsonObject(with: data) as? [String] {
+                bodies.forEach { mergePasses(PassCaptureParser.parseAPIJSON($0)) }
+            }
             await CookieSync.syncFromWebView()
+            let cookieSignedIn = await CookieSync.hasSignedInDisneyCookie()
+            if cookieSignedIn {
+                isSignedIn = true
+                loginRequired = false
+            }
+            lastCaptureError = nil
             updateSyncStatus()
         } catch {
-            if detectedPasses.isEmpty && !browserIsVisible {
+            lastCaptureError = error.localizedDescription
+            let cookieSignedIn = await CookieSync.hasSignedInDisneyCookie()
+            if cookieSignedIn {
+                isSignedIn = true
+                loginRequired = false
+            } else if detectedPasses.isEmpty && !browserIsVisible {
                 loginRequired = true
                 isSignedIn = false
             }
             updateSyncStatus()
         }
+    }
+
+    private func mergePasses(_ passes: [MagicKeyPass]) {
+        guard !passes.isEmpty else { return }
+        detectedPasses = PassCaptureParser.merge([detectedPasses, passes])
+        isSignedIn = true
+        loginRequired = false
     }
 
     private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -198,36 +256,27 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     private func applyDetection(_ raw: Any?) {
-        guard let string = raw as? String,
-              let data = string.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let string = raw as? String, let party = PassCaptureParser.parseDetectionJSON(string) else {
             return
         }
-        isSignedIn = json["signedIn"] as? Bool ?? false
-        loginRequired = json["loginRequired"] as? Bool ?? !isSignedIn
-        lastPageURL = json["pageURL"] as? String ?? lastPageURL
-        let rawPasses = json["passes"] as? [[String: Any]] ?? []
-        detectedPasses = rawPasses.compactMap { item in
-            guard let visualId = item["visualId"] as? String, !visualId.isEmpty else { return nil }
-            return MagicKeyPass(
-                visualId: visualId,
-                sku: item["sku"] as? String ?? "",
-                displayName: item["displayName"] as? String ?? "Magic Key Pass",
-                passType: item["passType"] as? String ?? "",
-                isSelected: true
-            )
+        if !party.pageURL.isEmpty {
+            lastPageURL = party.pageURL
         }
-        if !detectedPasses.isEmpty {
+        if party.signedIn {
             isSignedIn = true
             loginRequired = false
+        } else if detectedPasses.isEmpty {
+            isSignedIn = false
+            loginRequired = party.loginRequired
         }
+        mergePasses(party.passes)
     }
 
     private func updateSyncStatus() {
-        if isSignedIn && !detectedPasses.isEmpty {
-            syncStatus = "Signed in · \(detectedPasses.count) pass\(detectedPasses.count == 1 ? "" : "es") synced"
+        if !detectedPasses.isEmpty {
+            syncStatus = "Found \(detectedPasses.count) pass\(detectedPasses.count == 1 ? "" : "es")"
         } else if isSignedIn {
-            syncStatus = "Signed in"
+            syncStatus = "Signed in · looking for passes"
         } else {
             syncStatus = "Sign in to sync passes"
         }
@@ -251,7 +300,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         try? await Task.sleep(nanoseconds: 350_000_000)
     }
 
-    private static func makeWebView() -> WKWebView {
+    private static func makeWebView(handler: WKScriptMessageHandler) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
@@ -262,9 +311,23 @@ final class DisneySessionController: NSObject, ObservableObject {
             forMainFrameOnly: false
         )
         configuration.userContentController.addUserScript(userScript)
+        configuration.userContentController.add(handler, name: "mkcCapture")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         return webView
+    }
+}
+
+extension DisneySessionController: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "mkcCapture" else { return }
+        if let raw = message.body as? String {
+            if let data = raw.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                mergePasses(PassCaptureParser.parsePassMessage(json))
+            }
+            updateSyncStatus()
+        }
     }
 }
 
@@ -334,6 +397,18 @@ enum CookieSync {
             }
         }
         cookies.forEach { HTTPCookieStorage.shared.setCookie($0) }
+    }
+
+    @MainActor
+    static func hasSignedInDisneyCookie() async -> Bool {
+        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                continuation.resume(returning: cookies)
+            }
+        }
+        return PassCaptureParser.cookieIndicatesSignedIn(
+            cookies.map { (name: $0.name, domain: $0.domain, value: $0.value) }
+        )
     }
 }
 

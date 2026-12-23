@@ -1,0 +1,265 @@
+import Foundation
+
+enum PassCaptureParser {
+    static func parseDetectionJSON(_ raw: String) -> DetectedParty? {
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let passes = parsePassArray(json["passes"])
+        let signedIn = bool(json["signedIn"]) || !passes.isEmpty
+        return DetectedParty(
+            signedIn: signedIn,
+            loginRequired: bool(json["loginRequired"]) && !signedIn,
+            passes: passes,
+            pageURL: json["pageURL"] as? String ?? ""
+        )
+    }
+
+    static func parseAPIJSON(_ raw: String) -> [MagicKeyPass] {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) else {
+            return []
+        }
+        return parseAPIObject(object)
+    }
+
+    static func parsePassMessage(_ json: [String: Any]) -> [MagicKeyPass] {
+        parsePassArray(json["passes"])
+    }
+
+    static func parseAPIObject(_ object: Any) -> [MagicKeyPass] {
+        var found: [MagicKeyPass] = []
+        var seen = Set<String>()
+        walk(object) { dict in
+            guard let pass = pass(from: dict) else { return }
+            if seen.insert(pass.visualId).inserted {
+                found.append(pass)
+            }
+        }
+        return found
+    }
+
+    /// Offline parser for Create Your Party markup, including Shadow DOM hosts such as `com-checkbox`.
+    static func parsePartyHTML(_ html: String) -> [MagicKeyPass] {
+        var found: [MagicKeyPass] = []
+        var seen = Set<String>()
+
+        let patterns = [
+            #"data-visual-id=["']([^"']+)["']"#,
+            #"data-visualid=["']([^"']+)["']"#,
+            #"visualid=["']([^"']+)["']"#,
+            #"data-entitlement-id=["']([^"']+)["']"#
+        ]
+        for pattern in patterns {
+            for match in matches(pattern, in: html) {
+                let visualId = match
+                guard seen.insert(visualId).inserted else { continue }
+                let window = surroundingText(html, around: visualId)
+                found.append(
+                    MagicKeyPass(
+                        visualId: visualId,
+                        sku: firstMatch(#"data-sku=["']([^"']+)["']"#, in: window) ?? "",
+                        displayName: guestName(from: window) ?? "Magic Key Pass",
+                        passType: passType(from: window),
+                        isSelected: true
+                    )
+                )
+            }
+        }
+
+        if found.isEmpty {
+            let names = guestNames(from: html)
+            for (index, name) in names.enumerated() {
+                let visualId = "party-\(index + 1)-\(slug(name))"
+                found.append(
+                    MagicKeyPass(
+                        visualId: visualId,
+                        sku: "",
+                        displayName: name,
+                        passType: passType(from: html),
+                        isSelected: true
+                    )
+                )
+            }
+        }
+        return found
+    }
+
+    static func merge(_ groups: [[MagicKeyPass]]) -> [MagicKeyPass] {
+        var map: [String: MagicKeyPass] = [:]
+        var order: [String] = []
+        for pass in groups.flatMap({ $0 }) {
+            if var existing = map[pass.visualId] {
+                if existing.sku.isEmpty { existing.sku = pass.sku }
+                if existing.displayName.isEmpty || existing.displayName == "Magic Key Pass" {
+                    existing.displayName = pass.displayName
+                }
+                if existing.passType.isEmpty { existing.passType = pass.passType }
+                map[pass.visualId] = existing
+            } else {
+                map[pass.visualId] = pass
+                order.append(pass.visualId)
+            }
+        }
+        return order.compactMap { map[$0] }
+    }
+
+    static func cookieIndicatesSignedIn(_ cookies: [(name: String, domain: String, value: String)]) -> Bool {
+        let authNames: Set<String> = [
+            "pep_oauth_token",
+            "pep_oauth_refresh_token",
+            "AUTH_TOKEN",
+            "access_token",
+            "TPR-DLR-LB"
+        ]
+        return cookies.contains { cookie in
+            cookie.domain.contains("disney") && authNames.contains(cookie.name) && !cookie.value.isEmpty
+        }
+    }
+
+    private static func pass(from dict: [String: Any]) -> MagicKeyPass? {
+        let visualId = string(dict["visualId"])
+            ?? string(dict["visualID"])
+            ?? string(dict["entitlementId"])
+            ?? string(dict["passId"])
+            ?? string(dict["ticketVisualId"])
+        guard let visualId, visualId.count >= 4 else { return nil }
+
+        let name = string(dict["guestName"])
+            ?? string(dict["passholderName"])
+            ?? string(dict["displayName"])
+            ?? joinedName(dict)
+            ?? "Magic Key Pass"
+        let sku = string(dict["sku"]) ?? string(dict["productSku"]) ?? string(dict["productId"]) ?? ""
+        let passType = string(dict["passType"])
+            ?? string(dict["productType"])
+            ?? string(dict["ticketType"])
+            ?? string(dict["skuName"])
+            ?? string(dict["productName"])
+            ?? ""
+        return MagicKeyPass(
+            visualId: visualId,
+            sku: sku,
+            displayName: name,
+            passType: passType,
+            isSelected: true
+        )
+    }
+
+    private static func walk(_ node: Any, visit: ([String: Any]) -> Void) {
+        if let array = node as? [Any] {
+            array.forEach { walk($0, visit: visit) }
+            return
+        }
+        guard let dict = node as? [String: Any] else { return }
+        visit(dict)
+        dict.values.forEach { walk($0, visit: visit) }
+    }
+
+    private static func parsePassArray(_ value: Any?) -> [MagicKeyPass] {
+        guard let array = value as? [[String: Any]] else { return [] }
+        return array.compactMap { item in
+            guard let visualId = string(item["visualId"]), !visualId.isEmpty else { return nil }
+            return MagicKeyPass(
+                visualId: visualId,
+                sku: string(item["sku"]) ?? "",
+                displayName: string(item["displayName"]) ?? "Magic Key Pass",
+                passType: string(item["passType"]) ?? "",
+                isSelected: true
+            )
+        }
+    }
+
+    private static func guestNames(from html: String) -> [String] {
+        let text = html.replacingOccurrences(of: #"<[^>]+>"#, with: "\n", options: .regularExpression)
+        let lines = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var names: [String] = []
+        for (index, line) in lines.enumerated() {
+            let next = index + 1 < lines.count ? lines[index + 1] : ""
+            let looksLikePass = next.range(of: #"magic key|inspire|believe|enchant|imagine|pass"#, options: [.regularExpression, .caseInsensitive]) != nil
+            if let name = cleanedGuestName(line), looksLikePass || html.localizedCaseInsensitiveContains("Create Your Party") {
+                if !names.contains(name) { names.append(name) }
+            }
+        }
+        return names
+    }
+
+    private static func guestName(from text: String) -> String? {
+        if let name = guestNames(from: text).first { return name }
+        let stripped = text.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
+        return cleanedGuestName(stripped)
+    }
+
+    private static func cleanedGuestName(_ line: String) -> String? {
+        let trimmed = line.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let withoutPass = trimmed.replacingOccurrences(
+            of: #"\s+(Magic Key|Inspire Key|Believe Key|Enchant Key|Imagine Key|Dream Key|Inspire|Believe|Enchant|Imagine)$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        guard withoutPass.range(of: #"^[A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let lowered = withoutPass.lowercased()
+        if ["inspire key", "believe key", "enchant key", "imagine key", "magic key", "create your party"].contains(lowered) {
+            return nil
+        }
+        return withoutPass
+    }
+
+    private static func passType(from text: String) -> String {
+        let lowered = text.lowercased()
+        for type in ["inspire", "believe", "enchant", "imagine", "dream"] where lowered.contains(type) {
+            return type.capitalized + " Key"
+        }
+        return lowered.contains("magic key") ? "Magic Key" : ""
+    }
+
+    private static func surroundingText(_ html: String, around needle: String) -> String {
+        guard let range = html.range(of: needle) else { return html }
+        let start = html.index(range.lowerBound, offsetBy: -180, limitedBy: html.startIndex) ?? html.startIndex
+        let end = html.index(range.upperBound, offsetBy: 220, limitedBy: html.endIndex) ?? html.endIndex
+        return String(html[start..<end])
+    }
+
+    private static func matches(_ pattern: String, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, range: range).compactMap { match in
+            guard match.numberOfRanges > 1, let swiftRange = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[swiftRange])
+        }
+    }
+
+    private static func firstMatch(_ pattern: String, in text: String) -> String? {
+        matches(pattern, in: text).first
+    }
+
+    private static func joinedName(_ dict: [String: Any]) -> String? {
+        let first = string(dict["firstName"]) ?? string(dict["guestFirstName"])
+        let last = string(dict["lastName"]) ?? string(dict["guestLastName"])
+        let parts = [first, last].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private static func slug(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: " ", with: "-")
+    }
+
+    private static func string(_ value: Any?) -> String? {
+        if let string = value as? String, !string.isEmpty { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
+
+    private static func bool(_ value: Any?) -> Bool {
+        if let bool = value as? Bool { return bool }
+        if let number = value as? NSNumber { return number.boolValue }
+        return false
+    }
+}

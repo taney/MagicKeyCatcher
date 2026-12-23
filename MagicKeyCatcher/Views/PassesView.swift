@@ -20,12 +20,19 @@ struct PassesView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     Button("Detect Passes") {
-                        Task {
-                            await session.refreshPartyDetection()
-                            model.mergeDetectedPasses()
-                        }
+                        Task { await model.detectPasses() }
                     }
                     .buttonStyle(.bordered)
+                    .disabled(model.isDetectingPasses)
+                }
+
+                if model.isDetectingPasses {
+                    ProgressView("Detecting passes…")
+                }
+                if let message = model.detectPassesMessage {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
 
                 Toggle("Select All", isOn: Binding(
@@ -76,12 +83,21 @@ struct DisneyBrowserSheet: View {
                 .navigationTitle(bookingDate == nil ? "Disney Sign In" : "Quick Book")
                 .navigationBarTitleDisplayMode(.inline)
                 .safeAreaInset(edge: .bottom) {
-                    Text(session.syncStatus)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
+                    HStack {
+                        Text(session.syncStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if !session.detectedPasses.isEmpty {
+                            Button("Use these passes") {
+                                model.useDetectedPasses()
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial)
                 }
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {

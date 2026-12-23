@@ -5,22 +5,42 @@ struct SignInBanner: View {
 
     var body: some View {
         if model.needsSignIn {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Sign In Required for Verified Pass Availability", systemImage: "person.crop.circle.badge.exclamationmark")
-                    .font(.headline)
-                Text("Disney’s public blockout calendar can show a date as open even when your Magic Key party is sold out. Sign in once so MagicKeyCatcher can check every selected pass.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Button("Open Disney Account / Passes") {
-                    model.selectedSection = .passes
-                    model.presentBrowser()
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            signInBanner
+        } else if model.needsPassSync {
+            passSyncBanner
         }
+    }
+
+    private var signInBanner: some View {
+        banner(
+            title: "Sign In Required for Verified Pass Availability",
+            detail: "Disney’s public blockout calendar can show a date as open even when your Magic Key party is sold out. Sign in once so MagicKeyCatcher can check every selected pass."
+        )
+    }
+
+    private var passSyncBanner: some View {
+        banner(
+            title: "Signed in · passes not synced yet",
+            detail: "The Disney session is active, but MagicKeyCatcher has not stored the Magic Key party yet. Open the reservation page or tap Detect Passes."
+        )
+    }
+
+    private func banner(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.headline)
+            Text(detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button("Open Disney Account / Passes") {
+                model.selectedSection = .passes
+                model.presentBrowser()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

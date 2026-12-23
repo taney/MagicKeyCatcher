@@ -2,7 +2,7 @@
 
 Native SwiftUI Disneyland Magic Key reservation availability monitor and quick-booker for iPhone and iPhone Duo.
 
-**Version 2.0.2** rebuilds availability around your signed-in Magic Key party. The Disney Account / Passes browser stays open until you close it, including across calendar navigation and background pass capture. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**.
+**Version 2.0.3** rebuilds availability around your signed-in Magic Key party. The Disney Account / Passes browser stays open until you close it, and pass sync reads the Create Your Party page, reservation API responses, and signed-in session cookies. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**.
 
 MagicKeyCatcher is unofficial and is not affiliated with The Walt Disney Company.
 
@@ -83,6 +83,8 @@ Unit tests cover:
 - settings persistence
 - Disney browser presentation staying open across navigation, capture, and refresh
 - offline sheet-presentation invariants with no live WebKit or network calls
+- Create Your Party HTML and party API pass extraction
+- signed-in cookie detection that does not depend on finding passes
 
 ```bash
 xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPhone 16' test

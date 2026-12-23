@@ -44,6 +44,8 @@ final class AppModel: ObservableObject {
     @Published var bookingDate: String?
     @Published var companionStatus: String?
     @Published var isBrowserPresented = false
+    @Published var isDetectingPasses = false
+    @Published var detectPassesMessage: String?
     private var browserGate = BrowserPresentationGate()
 
     let session: DisneySessionController
@@ -61,9 +63,9 @@ final class AppModel: ObservableObject {
         session.objectWillChange
             .sink { [weak self] _ in
                 guard let self else { return }
-                // While the Disney browser is open, session capture must not
-                // republish AppModel and rebuild the presenting hierarchy.
-                if !self.isBrowserPresented {
+                // objectWillChange fires before @Published values update.
+                Task { @MainActor in
+                    self.mergeDetectedPasses()
                     self.objectWillChange.send()
                 }
             }
@@ -118,7 +120,37 @@ final class AppModel: ObservableObject {
     }
 
     var needsSignIn: Bool {
-        !session.isSignedIn || selectedPasses.isEmpty
+        !session.isSignedIn
+    }
+
+    var needsPassSync: Bool {
+        session.isSignedIn && selectedPasses.isEmpty
+    }
+
+    func detectPasses() async {
+        guard !isDetectingPasses else { return }
+        isDetectingPasses = true
+        detectPassesMessage = "Looking for Magic Key passes…"
+        defer { isDetectingPasses = false }
+
+        await session.refreshPartyDetection()
+        mergeDetectedPasses()
+
+        if !session.isSignedIn {
+            detectPassesMessage = "Disney session expired. Sign in again to sync passes."
+            presentBrowser()
+        } else if passes.isEmpty {
+            detectPassesMessage = session.lastCaptureError ?? "Signed in, but no Magic Key passes were found yet. Open the Disney page and try again."
+        } else {
+            detectPassesMessage = "Found \(passes.count) pass\(passes.count == 1 ? "" : "es")."
+        }
+    }
+
+    func useDetectedPasses() {
+        mergeDetectedPasses()
+        if !passes.isEmpty {
+            detectPassesMessage = "Using \(selectedPasses.count) pass\(selectedPasses.count == 1 ? "" : "es")."
+        }
     }
 
     func start() async {
@@ -260,6 +292,19 @@ final class AppModel: ObservableObject {
                 errorMessage: "Sign In Required for Verified Pass Availability"
             )
             statusMessage = "Sign In Required for Verified Pass Availability"
+            await applyWatchlistResults(verified: false)
+            return
+        }
+
+        if selectedPasses.isEmpty {
+            snapshot = AvailabilitySnapshot(
+                fetchedAt: Date(),
+                source: .publicCalendarUnverified,
+                signedIn: true,
+                resultsByDate: [:],
+                errorMessage: "Signed in, but no Magic Key passes are synced yet."
+            )
+            statusMessage = "Signed in. Sync Magic Key passes to verify availability."
             await applyWatchlistResults(verified: false)
             return
         }

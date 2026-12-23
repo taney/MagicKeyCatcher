@@ -2,6 +2,37 @@ import Foundation
 @testable import MagicKeyCatcher
 
 enum Fixtures {
+    static let createYourPartyHTML = """
+    <html><body>
+      <h1>Create Your Party</h1>
+      <com-checkbox data-visual-id="VID1001" data-sku="MKSKU">Guest Alpha Inspire Key</com-checkbox>
+      <com-checkbox data-visual-id="VID1002" data-sku="MKSKU">Guest Bravo Inspire Key</com-checkbox>
+      <com-checkbox data-visual-id="VID1003" data-sku="MKSKU">Guest Charlie Inspire Key</com-checkbox>
+      <com-checkbox data-visual-id="VID1004" data-sku="MKSKU">Guest Delta Inspire Key</com-checkbox>
+    </body></html>
+    """
+
+    static let createYourPartyNamesOnlyHTML = """
+    <html><body>
+      <h1>Create Your Party</h1>
+      <div>Guest Alpha</div><div>Inspire Key</div>
+      <div>Guest Bravo</div><div>Inspire Key</div>
+      <div>Guest Charlie</div><div>Inspire Key</div>
+      <div>Guest Delta</div><div>Inspire Key</div>
+    </body></html>
+    """
+
+    static let partyAPIJSON = """
+    {
+      "guests": [
+        {"visualId": "VID1001", "sku": "MKSKU", "firstName": "Guest", "lastName": "Alpha", "passType": "Inspire Key"},
+        {"visualId": "VID1002", "sku": "MKSKU", "guestName": "Guest Bravo", "passType": "Inspire Key"},
+        {"visualId": "VID1003", "sku": "MKSKU", "displayName": "Guest Charlie", "productType": "Inspire Key"},
+        {"entitlementId": "VID1004", "productSku": "MKSKU", "passholderName": "Guest Delta", "ticketType": "Inspire Key"}
+      ]
+    }
+    """
+
     static let publicCalendar = """
     [{
       "calendar-availabilities": [
