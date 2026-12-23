@@ -45,23 +45,24 @@ enum PassCaptureParser {
         var found: [MagicKeyPass] = []
         var seen = Set<String>()
 
-        let patterns = [
-            #"data-visual-id=["']([^"']+)["']"#,
-            #"data-visualid=["']([^"']+)["']"#,
-            #"visualid=["']([^"']+)["']"#,
-            #"data-entitlement-id=["']([^"']+)["']"#
-        ]
-        for pattern in patterns {
-            for match in matches(pattern, in: html) {
-                let visualId = match
+        let elementPattern = #"<(com-checkbox|label|li|article|div)([^>]*(?:data-visual-id|data-visualid|visualid|data-entitlement-id)=["']([^"']+)["'][^>]*)>(.*?)</\1>"#
+        if let regex = try? NSRegularExpression(pattern: elementPattern, options: [.caseInsensitive, .dotMatchesLineSeparators]) {
+            let range = NSRange(html.startIndex..<html.endIndex, in: html)
+            for match in regex.matches(in: html, range: range) {
+                guard match.numberOfRanges > 4,
+                      let idRange = Range(match.range(at: 3), in: html),
+                      let attrsRange = Range(match.range(at: 2), in: html),
+                      let bodyRange = Range(match.range(at: 4), in: html) else { continue }
+                let visualId = String(html[idRange])
                 guard seen.insert(visualId).inserted else { continue }
-                let window = surroundingText(html, around: visualId)
+                let attrs = String(html[attrsRange])
+                let body = String(html[bodyRange])
                 found.append(
                     MagicKeyPass(
                         visualId: visualId,
-                        sku: firstMatch(#"data-sku=["']([^"']+)["']"#, in: window) ?? "",
-                        displayName: guestName(from: window) ?? "Magic Key Pass",
-                        passType: passType(from: window),
+                        sku: firstMatch(#"data-sku=["']([^"']+)["']"#, in: attrs) ?? "",
+                        displayName: guestName(from: body) ?? "Magic Key Pass",
+                        passType: passType(from: body),
                         isSelected: true
                     )
                 )

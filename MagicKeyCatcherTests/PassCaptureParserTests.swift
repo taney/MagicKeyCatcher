@@ -6,7 +6,8 @@ final class PassCaptureParserTests: XCTestCase {
         let passes = PassCaptureParser.parsePartyHTML(Fixtures.createYourPartyHTML)
         XCTAssertEqual(passes.count, 4)
         XCTAssertEqual(passes.map(\.displayName), ["Guest Alpha", "Guest Bravo", "Guest Charlie", "Guest Delta"])
-        XCTAssertEqual(Set(passes.map(\.visualId)), ["VID1001", "VID1002", "VID1003", "VID1004"])
+        XCTAssertEqual(passes.map(\.visualId), ["VID1001", "VID1002", "VID1003", "VID1004"])
+        XCTAssertEqual(passes.map(\.sku), ["MKSKU", "MKSKU", "MKSKU", "MKSKU"])
         XCTAssertTrue(passes.allSatisfy(\.isSelected))
     }
 
