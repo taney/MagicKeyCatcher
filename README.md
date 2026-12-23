@@ -2,7 +2,7 @@
 
 Native SwiftUI Disneyland Magic Key reservation availability monitor and quick-booker for iPhone and iPhone Duo.
 
-**Version 2.0.5** rebuilds availability around your signed-in Magic Key party. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**.
+**Version 2.0.5** rebuilds availability around your signed-in Magic Key party. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
 
 MagicKeyCatcher is unofficial and is not affiliated with The Walt Disney Company.
 
@@ -32,6 +32,10 @@ If you are signed out or the Disney session expires, the home screen shows **Sig
 - Quick Book opens the signed-in reservation page and can auto-select your passes and jump to the target date
 - Adaptive two-pane layout on the unfolded iPhone Duo display, full-bleed edge-to-edge chrome, and System / Light / Dark appearance
 - Optional self-hosted companion watcher URL in Settings (empty by default)
+- **Status monitor:** a single line on the Watch screen shows the current check, last check time, countdown to the next poll, and whether results are Verified or Public Calendar fallback
+- **Verbose Log** in Settings → Diagnostics & Activity Log, with a Verbose logging toggle plus **Copy Log** and **Clear Log**; cookies, tokens, and passwords are redacted
+- Watch, Passes, and the background poller share one Disney session state, so saved passes keep the session marked active
+- Watch dates stay on the list until midnight Pacific Time instead of disappearing when UTC rolls to the next day
 
 ## Requirements
 
@@ -54,6 +58,8 @@ The app uses no third-party Swift packages.
 ## Sideloading
 
 GitHub Actions builds an unsigned IPA named `MagicKeyCatcher-v<version>-b<build>-unsigned.ipa` and attaches that `.ipa` directly to the release (no zip wrapper).
+
+Latest build: [MagicKeyCatcher v2.0.5 (build 19)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.5-b19) — [MagicKeyCatcher-v2.0.5-b19-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.5-b19/MagicKeyCatcher-v2.0.5-b19-unsigned.ipa)
 
 1. Download the `.ipa` from the latest GitHub Release.
 2. Install it with AltStore, Sideloadly, or another IPA installer you already use.
@@ -85,6 +91,9 @@ Unit tests cover:
 - offline sheet-presentation invariants with no live WebKit or network calls
 - Create Your Party HTML and party API pass extraction
 - signed-in cookie detection that does not depend on finding passes
+- shared signed-in session state across Passes and Watch
+- Pacific Time same-day watchlist pruning
+- status monitor text and activity log redaction with ring-buffer limit
 
 ```bash
 xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPhone 16' test
@@ -93,3 +102,10 @@ xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPh
 ## Privacy
 
 Disney credentials stay in the on-device WebKit cookie store. Pass identifiers are stored locally so the watchlist can be checked later. Do not commit personal pass IDs, cookies, or private watcher URLs.
+
+## Changelog
+
+- **v2.0.5 (build 19):** Watch, Passes, and the poller share one Disney session state; watch dates stay until midnight Pacific Time; single-line status monitor on the Watch screen; Verbose Log in Settings with redaction; bearer tokens are fully redacted in the log.
+- **v2.0.4 (build 17):** Pass capture scans frames and shadow roots and tolerates the `Age 3+` line; **Scan Page Now** in the Disney sheet; empty scans no longer mark the session expired.
+- **v2.0.3 (build 14):** Reads Create Your Party shadow-DOM rows and reservation API responses; Detect Passes shows loading and a result.
+- **v2.0.2 (build 11):** Disney Account / Passes sheet stays open until you close it.
