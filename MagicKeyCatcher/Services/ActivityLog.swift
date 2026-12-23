@@ -29,6 +29,8 @@ final class ActivityLog: ObservableObject {
     private let defaults: UserDefaults
     private let storageKey = "mkc.activitylog.v1"
     private let verboseKey = "mkc.activitylog.verbose"
+    private let persistQueue = DispatchQueue(label: "co.taney.magickeycatcher.activitylog")
+    private var persistWorkItem: DispatchWorkItem?
 
     static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -72,9 +74,17 @@ final class ActivityLog: ObservableObject {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(entries) {
-            defaults.set(data, forKey: storageKey)
+        persistWorkItem?.cancel()
+        let snapshot = entries
+        let key = storageKey
+        let defaults = defaults
+        let work = DispatchWorkItem {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                defaults.set(data, forKey: key)
+            }
         }
+        persistWorkItem = work
+        persistQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 }
 
@@ -90,6 +100,13 @@ enum LogRedactor {
             redacted = redacted.replacingOccurrences(of: pattern, with: "<redacted>", options: .regularExpression)
         }
         return redacted
+    }
+}
+
+enum PollSchedule {
+    static func allowsPoll(lastStarted: Date?, interval: TimeInterval, now: Date) -> Bool {
+        guard let lastStarted else { return true }
+        return now.timeIntervalSince(lastStarted) >= interval
     }
 }
 

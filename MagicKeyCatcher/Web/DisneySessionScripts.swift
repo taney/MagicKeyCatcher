@@ -150,20 +150,11 @@ enum DisneySessionScripts {
         return originalSend.apply(this, arguments);
       };
 
-      const scan = function() { collectText(); postCapture(); };
-      const observer = new MutationObserver(scan);
-      const startObserving = function() {
-        if (document.documentElement) {
-          observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-          scan();
-        }
-      };
+      // Do not poll the DOM on a timer. A 1.5s scan loop republished unchanged
+      // passes and forced the app to rewrite state on every tick.
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', startObserving);
-      } else {
-        startObserving();
+        document.addEventListener('DOMContentLoaded', function() { collectText(); });
       }
-      setInterval(scan, 1500);
     })();
     """
 

@@ -230,9 +230,12 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     private func mergePasses(_ passes: [MagicKeyPass]) {
         guard !passes.isEmpty else { return }
-        detectedPasses = PassCaptureParser.merge([detectedPasses, passes])
-        isSignedIn = true
-        loginRequired = false
+        let merged = PassCaptureParser.merge([detectedPasses, passes])
+        if merged != detectedPasses {
+            detectedPasses = merged
+        }
+        if !isSignedIn { isSignedIn = true }
+        if loginRequired { loginRequired = false }
     }
 
     private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -301,12 +304,16 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     private func updateSyncStatus() {
+        let next: String
         if !detectedPasses.isEmpty {
-            syncStatus = "Found \(detectedPasses.count) pass\(detectedPasses.count == 1 ? "" : "es")"
+            next = "Found \(detectedPasses.count) pass\(detectedPasses.count == 1 ? "" : "es")"
         } else if loginRequired {
-            syncStatus = "Sign in to sync passes"
+            next = "Sign in to sync passes"
         } else {
-            syncStatus = "Scanning page..."
+            next = "Scanning page..."
+        }
+        if syncStatus != next {
+            syncStatus = next
         }
     }
 
@@ -356,7 +363,7 @@ extension DisneySessionController: WKScriptMessageHandler {
                 if let text = json["pageText"] as? String {
                     mergePasses(PassCaptureParser.parseVisiblePartyText(text))
                 }
-                if let url = json["pageURL"] as? String {
+                if let url = json["pageURL"] as? String, url != lastPageURL {
                     lastPageURL = url
                 }
             }

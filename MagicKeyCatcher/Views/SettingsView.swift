@@ -115,15 +115,21 @@ struct ActivityLogView: View {
     @State private var revision = 0
 
     var body: some View {
-        List(model.activityLog.entries.reversed()) { entry in
-            Text(entry.line)
-                .font(.caption.monospaced())
+        let _ = revision
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(model.activityLog.entries.reversed()) { entry in
+                    Text(entry.line)
+                        .font(.caption.monospaced())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding()
         }
         .navigationTitle("Verbose Log")
         .onReceive(model.activityLog.objectWillChange) { _ in
             revision += 1
         }
-        .id(revision)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Copy Log") {

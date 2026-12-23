@@ -55,6 +55,7 @@ final class AppModel: ObservableObject {
     let activityLog: ActivityLog
     private let store: PersistenceStore
     private var pollTask: Task<Void, Never>?
+    private var lastPollStartedAt: Date?
     private var started = false
     private var cancellables = Set<AnyCancellable>()
 
@@ -69,14 +70,21 @@ final class AppModel: ObservableObject {
         if self.watchlist.count != loadedWatchlist.count {
             store.saveWatchlist(self.watchlist)
         }
-        session.objectWillChange
+        session.$detectedPasses
+            .dropFirst()
+            .removeDuplicates()
             .sink { [weak self] _ in
                 guard let self else { return }
-                // objectWillChange fires before @Published values update.
                 Task { @MainActor in
                     self.mergeDetectedPasses()
-                    self.objectWillChange.send()
                 }
+            }
+            .store(in: &cancellables)
+        session.$isSignedIn
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
             }
             .store(in: &cancellables)
     }
@@ -258,6 +266,7 @@ final class AppModel: ObservableObject {
                 merged.append(copy)
             }
         }
+        guard merged != passes else { return }
         passes = merged
         persistPasses()
         activityLog.record("Pass scan stored \(passes.count) passes", verbose: true)
@@ -316,6 +325,15 @@ final class AppModel: ObservableObject {
             return
         }
         guard !isRefreshing else { return }
+        if reason == "poll", !PollSchedule.allowsPoll(
+            lastStarted: lastPollStartedAt,
+            interval: TimeInterval(settings.refreshInterval.rawValue),
+            now: Date()
+        ) {
+            activityLog.record("Skipped poll · refresh interval has not elapsed", verbose: true)
+            return
+        }
+        lastPollStartedAt = Date()
         isRefreshing = true
         defer { isRefreshing = false }
 

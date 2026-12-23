@@ -81,6 +81,39 @@ final class SessionWatchAndLogTests: XCTestCase {
         XCTAssertTrue(idle.contains("Verified (4 passes)"), idle)
     }
 
+    func testUnchangedPassScansAreDeduplicated() {
+        let suite = "mkc.dedupe.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let log = ActivityLog(defaults: defaults)
+        let model = AppModel(store: PersistenceStore(defaults: defaults), liveSession: false, activityLog: log)
+        let payload = """
+        {"signedIn": true, "loginRequired": false, "loginPage": false, "pageURL": "https://disneyland.disney.go.com/entry-reservation/add/select-party", "passes": [
+          {"visualId": "pass-1", "sku": "SKU", "displayName": "Guest A", "passType": "Imagine Key"},
+          {"visualId": "pass-2", "sku": "SKU", "displayName": "Guest B", "passType": "Imagine Key"}
+        ]}
+        """
+
+        model.session.ingestDetectionJSON(payload)
+        model.mergeDetectedPasses()
+        model.session.ingestDetectionJSON(payload)
+        model.mergeDetectedPasses()
+        model.mergeDetectedPasses()
+
+        let storedLogs = log.entries.filter { $0.message.contains("Pass scan stored") }
+        XCTAssertEqual(model.passes.count, 2)
+        XCTAssertEqual(storedLogs.count, 1)
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testPollingDoesNotFireBeforeConfiguredInterval() {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(PollSchedule.allowsPoll(lastStarted: nil, interval: 60, now: start))
+        XCTAssertFalse(PollSchedule.allowsPoll(lastStarted: start, interval: 60, now: start.addingTimeInterval(2)))
+        XCTAssertFalse(PollSchedule.allowsPoll(lastStarted: start, interval: 60, now: start.addingTimeInterval(59)))
+        XCTAssertTrue(PollSchedule.allowsPoll(lastStarted: start, interval: 60, now: start.addingTimeInterval(60)))
+    }
+
     func testActivityLogRingBufferRedactsSecrets() {
         let suite = "mkc.log.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
