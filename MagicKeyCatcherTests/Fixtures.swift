@@ -22,6 +22,50 @@ enum Fixtures {
     </body></html>
     """
 
+    static let visiblePartyText = """
+    Create Your Party
+    Magic Key Pass
+    Alice Nguyen
+    Age 3+
+    Imagine Key Pass (7868)
+    2 of 2 Reservations Available
+    Bob Nguyen
+    Age 3+
+    Imagine Key Pass (7869)
+    2 of 2 Reservations Available
+    Cara Nguyen
+    Age 3+
+    Imagine Key Pass (7870)
+    2 of 2 Reservations Available
+    Drew Nguyen
+    Age 3+
+    Imagine Key Pass (7416)
+    2 of 2 Reservations Available
+    """
+
+    static let iframeShadowPartyHTML = """
+    <html><body>
+      <h1>Create Your Party</h1>
+      <iframe>
+        <div>Alice Nguyen</div><div>Age 3+</div><div>Imagine Key Pass (7868)</div>
+        <div>Bob Nguyen</div><div>Age 3+</div><div>Imagine Key Pass (7869)</div>
+      </iframe>
+    </body></html>
+    """
+
+    static let nestedRequestJSON = """
+    {
+      "data": {
+        "party": {
+          "members": [
+            {"barcode": "9988776688", "guestName": "Alice Nguyen", "productName": "Imagine Key Pass"},
+            {"ticketNumber": "9988776699", "firstName": "Bob", "lastName": "Nguyen", "passName": "Imagine Key Pass"}
+          ]
+        }
+      }
+    }
+    """
+
     static let partyAPIJSON = """
     {
       "guests": [

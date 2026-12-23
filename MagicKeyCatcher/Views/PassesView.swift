@@ -34,6 +34,12 @@ struct PassesView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                if model.passes.isEmpty {
+                    Text(session.captureDiagnostics)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                }
 
                 Toggle("Select All", isOn: Binding(
                     get: { !model.passes.isEmpty && model.passes.allSatisfy(\.isSelected) },
@@ -78,31 +84,38 @@ struct DisneyBrowserSheet: View {
 
     var body: some View {
         NavigationStack {
-            DisneyBrowserWebView(webView: session.browserWebView)
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle(bookingDate == nil ? "Disney Sign In" : "Quick Book")
-                .navigationBarTitleDisplayMode(.inline)
-                .safeAreaInset(edge: .bottom) {
-                    HStack {
-                        Text(session.syncStatus)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if !session.detectedPasses.isEmpty {
-                            Button("Use these passes") {
-                                model.useDetectedPasses()
-                            }
-                            .font(.caption.weight(.semibold))
+            VStack(spacing: 0) {
+                DisneyBrowserWebView(webView: session.browserWebView)
+                HStack(spacing: 10) {
+                    Text(session.syncStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Scan Page Now") {
+                        Task {
+                            await session.scanPageNow()
+                            model.mergeDetectedPasses()
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.ultraThinMaterial)
+                    .font(.caption.weight(.semibold))
+                    if !session.detectedPasses.isEmpty {
+                        Button("Use these passes") {
+                            model.useDetectedPasses()
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+            }
+                .navigationTitle(bookingDate == nil ? "Disney Sign In" : "Quick Book")
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") {
-                            model.dismissBrowserFromUser()
+                            Task { await model.finishBrowserSession() }
                         }
                     }
                     ToolbarItem(placement: .primaryAction) {

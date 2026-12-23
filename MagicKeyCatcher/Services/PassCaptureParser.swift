@@ -6,14 +6,51 @@ enum PassCaptureParser {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let passes = parsePassArray(json["passes"])
-        let signedIn = bool(json["signedIn"]) || !passes.isEmpty
+        let listed = parsePassArray(json["passes"])
+        let visible = parseVisiblePartyText(json["pageText"] as? String ?? "")
+        let passes = merge([listed, visible])
+        let loginPage = bool(json["loginPage"]) || bool(json["loginRequired"])
+        let signedIn = (!loginPage && bool(json["signedIn"])) || !passes.isEmpty
         return DetectedParty(
             signedIn: signedIn,
-            loginRequired: bool(json["loginRequired"]) && !signedIn,
+            loginRequired: loginPage && !signedIn,
             passes: passes,
             pageURL: json["pageURL"] as? String ?? ""
         )
+    }
+
+    static func parseVisiblePartyText(_ text: String) -> [MagicKeyPass] {
+        let pattern = #"([A-Z][A-Za-z'.-]+(?:\s+[A-Z][A-Za-z'.-]+)+)\s*(?:Age\s*[^\n]*)?\s*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic)\s+Key(?:\s+Pass)?)\s*\((\d{4,})\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var found: [MagicKeyPass] = []
+        var seen = Set<String>()
+        for match in regex.matches(in: text, range: range) {
+            guard match.numberOfRanges > 3,
+                  let nameRange = Range(match.range(at: 1), in: text),
+                  let typeRange = Range(match.range(at: 2), in: text),
+                  let idRange = Range(match.range(at: 3), in: text) else { continue }
+            let suffix = String(text[idRange])
+            let visualId = "pass-\(suffix)"
+            guard seen.insert(visualId).inserted else { continue }
+            found.append(
+                MagicKeyPass(
+                    visualId: visualId,
+                    sku: "",
+                    displayName: String(text[nameRange]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression),
+                    passType: String(text[typeRange]),
+                    isSelected: true
+                )
+            )
+        }
+        return found
+    }
+
+    static func sessionIsExpired(loginPageVisible: Bool, webViewShowsSignedInParty: Bool, httpStatus: Int?) -> Bool {
+        if webViewShowsSignedInParty { return false }
+        if loginPageVisible { return true }
+        _ = httpStatus
+        return false
     }
 
     static func parseAPIJSON(_ raw: String) -> [MagicKeyPass] {
@@ -67,6 +104,10 @@ enum PassCaptureParser {
                     )
                 )
             }
+        }
+
+        if found.isEmpty {
+            found = parseVisiblePartyText(html.replacingOccurrences(of: #"<[^>]+>"#, with: "\n", options: .regularExpression))
         }
 
         if found.isEmpty {
@@ -125,6 +166,9 @@ enum PassCaptureParser {
             ?? string(dict["entitlementId"])
             ?? string(dict["passId"])
             ?? string(dict["ticketVisualId"])
+            ?? string(dict["barcode"])
+            ?? string(dict["ticketNumber"])
+            ?? string(dict["passNumber"])
         guard let visualId, visualId.count >= 4 else { return nil }
 
         let name = string(dict["guestName"])

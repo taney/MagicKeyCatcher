@@ -26,6 +26,51 @@ final class PassCaptureParserTests: XCTestCase {
         XCTAssertEqual(passes.last?.visualId, "VID1004")
     }
 
+    func testVisiblePartyTextExtractsPassesWhenAgeLineSitsBetweenNameAndPass() {
+        let passes = PassCaptureParser.parseVisiblePartyText(Fixtures.visiblePartyText)
+        XCTAssertEqual(passes.map(\.displayName), ["Alice Nguyen", "Bob Nguyen", "Cara Nguyen", "Drew Nguyen"])
+        XCTAssertEqual(passes.map(\.visualId), ["pass-7868", "pass-7869", "pass-7870", "pass-7416"])
+        XCTAssertTrue(passes.allSatisfy { $0.passType.localizedCaseInsensitiveContains("Imagine Key") })
+    }
+
+    func testIframeAndShadowFallbackHTMLUsesVisiblePassText() {
+        let passes = PassCaptureParser.parsePartyHTML(Fixtures.iframeShadowPartyHTML)
+        XCTAssertEqual(passes.count, 2)
+        XCTAssertEqual(passes.first?.displayName, "Alice Nguyen")
+        XCTAssertEqual(passes.last?.visualId, "pass-7869")
+    }
+
+    func testNestedRequestJSONAndBarcodeFieldsAreCaptured() {
+        let passes = PassCaptureParser.parseAPIJSON(Fixtures.nestedRequestJSON)
+        XCTAssertEqual(passes.count, 2)
+        XCTAssertEqual(passes.first?.displayName, "Alice Nguyen")
+        XCTAssertEqual(passes.last?.displayName, "Bob Nguyen")
+    }
+
+    func testUnauthorizedPollDoesNotMarkSignedInWebViewExpired() {
+        XCTAssertFalse(
+            PassCaptureParser.sessionIsExpired(
+                loginPageVisible: false,
+                webViewShowsSignedInParty: true,
+                httpStatus: 401
+            )
+        )
+        XCTAssertFalse(
+            PassCaptureParser.sessionIsExpired(
+                loginPageVisible: false,
+                webViewShowsSignedInParty: false,
+                httpStatus: 401
+            )
+        )
+        XCTAssertTrue(
+            PassCaptureParser.sessionIsExpired(
+                loginPageVisible: true,
+                webViewShowsSignedInParty: false,
+                httpStatus: 200
+            )
+        )
+    }
+
     func testCookieSignedInDoesNotDependOnPassDiscovery() {
         XCTAssertTrue(
             PassCaptureParser.cookieIndicatesSignedIn([

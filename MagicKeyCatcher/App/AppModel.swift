@@ -136,14 +136,25 @@ final class AppModel: ObservableObject {
         await session.refreshPartyDetection()
         mergeDetectedPasses()
 
-        if !session.isSignedIn {
+        let expired = PassCaptureParser.sessionIsExpired(
+            loginPageVisible: session.loginRequired && passes.isEmpty,
+            webViewShowsSignedInParty: session.isSignedIn || !passes.isEmpty,
+            httpStatus: nil
+        )
+        if expired {
             detectPassesMessage = "Disney session expired. Sign in again to sync passes."
             presentBrowser()
         } else if passes.isEmpty {
-            detectPassesMessage = session.lastCaptureError ?? "Signed in, but no Magic Key passes were found yet. Open the Disney page and try again."
+            detectPassesMessage = "Signed in, but no Magic Key passes were found yet. \(session.captureDiagnostics)"
         } else {
             detectPassesMessage = "Found \(passes.count) pass\(passes.count == 1 ? "" : "es")."
         }
+    }
+
+    func finishBrowserSession() async {
+        await session.captureVisibleBrowserState()
+        mergeDetectedPasses()
+        dismissBrowserFromUser()
     }
 
     func useDetectedPasses() {
