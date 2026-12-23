@@ -219,7 +219,7 @@ enum DisneySessionScripts {
 
       scanWindow(window);
       const pageText = texts.join('\\n');
-      const passPattern = /([A-Z][A-Za-z'.-]+(?:\\s+[A-Z][A-Za-z'.-]+)+)\\s*(?:Age\\s*[^\\n]*)?\\s*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic)\\s+Key(?:\\s+Pass)?)\\s*\\((\\d{4,})\\)/gi;
+      const passPattern = /^[ \\t]*([A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+)[ \\t]*\\r?\\n(?:[ \\t]*Age[^\\n]*\\r?\\n)?[ \\t]*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)[ \\t]*\\((\\d{4,})\\)/gim;
       let match;
       while ((match = passPattern.exec(pageText)) !== null) {
         add('pass-' + match[3], '', match[1], match[2]);

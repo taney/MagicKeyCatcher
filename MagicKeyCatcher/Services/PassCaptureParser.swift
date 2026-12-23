@@ -20,7 +20,7 @@ enum PassCaptureParser {
     }
 
     static func parseVisiblePartyText(_ text: String) -> [MagicKeyPass] {
-        let pattern = #"([A-Z][A-Za-z'.-]+(?:\s+[A-Z][A-Za-z'.-]+)+)\s*(?:Age\s*[^\n]*)?\s*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic)\s+Key(?:\s+Pass)?)\s*\((\d{4,})\)"#
+        let pattern = #"(?m)^[ \t]*([A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+)[ \t]*\r?\n(?:[ \t]*Age[^\n]*\r?\n)?[ \t]*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)[ \t]*\((\d{4,})\)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var found: [MagicKeyPass] = []
