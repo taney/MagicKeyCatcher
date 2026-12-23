@@ -29,6 +29,9 @@ final class PassCaptureParserTests: XCTestCase {
     func testVisiblePartyTextExtractsPassesWhenAgeLineSitsBetweenNameAndPass() {
         let passes = PassCaptureParser.parseVisiblePartyText(Fixtures.visiblePartyText)
         XCTAssertEqual(passes.map(\.displayName), ["Alice Nguyen", "Bob Nguyen", "Cara Nguyen", "Drew Nguyen"])
+        XCTAssertFalse(passes.contains { name in
+            ["Create Your Party", "Magic Key Pass", "Reservations Available"].contains { name.displayName.contains($0) }
+        })
         XCTAssertEqual(passes.map(\.visualId), ["pass-7868", "pass-7869", "pass-7870", "pass-7416"])
         XCTAssertTrue(passes.allSatisfy { $0.passType.localizedCaseInsensitiveContains("Imagine Key") })
     }

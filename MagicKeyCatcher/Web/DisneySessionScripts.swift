@@ -219,11 +219,16 @@ enum DisneySessionScripts {
 
       scanWindow(window);
       const pageText = texts.join('\\n');
-      const passPattern = /^[ \\t]*([A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+)[ \\t]*\\r?\\n(?:[ \\t]*Age[^\\n]*\\r?\\n)?[ \\t]*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)[ \\t]*\\((\\d{4,})\\)/gim;
-      let match;
-      while ((match = passPattern.exec(pageText)) !== null) {
-        add('pass-' + match[3], '', match[1], match[2]);
-      }
+      const ignoredLine = /^(create your party|magic key pass|select party|party members|age\\b.*|.*reservations available.*)$/i;
+      const nameLine = /^[A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+$/;
+      const passLine = /((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)\\s*\\((\\d{4,})\\)/i;
+      const lines = pageText.split(/\\n+/).map((line) => line.trim()).filter((line) => line && !ignoredLine.test(line));
+      lines.forEach((line, index) => {
+        if (!nameLine.test(line) || /key pass|reservations available|create your party/i.test(line)) return;
+        const window = lines.slice(index, index + 4).join('\\n');
+        const pass = window.match(passLine);
+        if (pass) { add('pass-' + pass[2], '', line, pass[1]); }
+      });
 
       const bodyText = pageText || ((document.body && document.body.innerText) || '');
       const hasPassword = !!document.querySelector('input[type="password"]');

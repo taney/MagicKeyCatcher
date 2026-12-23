@@ -20,30 +20,104 @@ enum PassCaptureParser {
     }
 
     static func parseVisiblePartyText(_ text: String) -> [MagicKeyPass] {
-        let pattern = #"(?m)^[ \t]*([A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+)[ \t]*\r?\n(?:[ \t]*Age[^\n]*\r?\n)?[ \t]*((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)[ \t]*\((\d{4,})\)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let lines = text
+            .replacingOccurrences(of: "\r", with: "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isIgnoredPartyLine($0) }
+
         var found: [MagicKeyPass] = []
         var seen = Set<String>()
-        for match in regex.matches(in: text, range: range) {
-            guard match.numberOfRanges > 3,
-                  let nameRange = Range(match.range(at: 1), in: text),
-                  let typeRange = Range(match.range(at: 2), in: text),
-                  let idRange = Range(match.range(at: 3), in: text) else { continue }
-            let suffix = String(text[idRange])
-            let visualId = "pass-\(suffix)"
+        for (index, line) in lines.enumerated() {
+            guard let name = guestNameLine(line) else { continue }
+            let window = lines[index..<min(index + 4, lines.count)].joined(separator: "\n")
+            guard let pass = passLine(in: window) else { continue }
+            let visualId = "pass-\(pass.suffix)"
             guard seen.insert(visualId).inserted else { continue }
             found.append(
                 MagicKeyPass(
                     visualId: visualId,
                     sku: "",
-                    displayName: String(text[nameRange]).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression),
-                    passType: String(text[typeRange]),
+                    displayName: name,
+                    passType: pass.type,
+                    isSelected: true
+                )
+            )
+        }
+        if !found.isEmpty { return found }
+
+        let collapsed = stripPartyChrome(text)
+        let pattern = #"([A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+)\s+(?:Age\s+\S+\s+)?((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)\s*\((\d{4,})\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(collapsed.startIndex..<collapsed.endIndex, in: collapsed)
+        for match in regex.matches(in: collapsed, range: range) {
+            guard match.numberOfRanges > 3,
+                  let nameRange = Range(match.range(at: 1), in: collapsed),
+                  let typeRange = Range(match.range(at: 2), in: collapsed),
+                  let idRange = Range(match.range(at: 3), in: collapsed) else { continue }
+            let name = String(collapsed[nameRange])
+            guard guestNameLine(name) != nil else { continue }
+            let visualId = "pass-\(collapsed[idRange])"
+            guard seen.insert(visualId).inserted else { continue }
+            found.append(
+                MagicKeyPass(
+                    visualId: visualId,
+                    sku: "",
+                    displayName: name,
+                    passType: String(collapsed[typeRange]),
                     isSelected: true
                 )
             )
         }
         return found
+    }
+
+    private static func isIgnoredPartyLine(_ line: String) -> Bool {
+        let lowered = line.lowercased()
+        if ["create your party", "magic key pass", "select party", "party members"].contains(lowered) {
+            return true
+        }
+        if lowered.contains("reservations available") { return true }
+        if lowered.range(of: #"^age\b"#, options: .regularExpression) != nil { return true }
+        return false
+    }
+
+    private static func guestNameLine(_ line: String) -> String? {
+        let cleaned = stripPartyChrome(line)
+        guard cleaned.range(of: #"^[A-Z][A-Za-z'.-]+(?: [A-Z][A-Za-z'.-]+)+$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        let lowered = cleaned.lowercased()
+        if lowered.contains("key pass") || lowered.contains("reservations available") || lowered == "create your party" {
+            return nil
+        }
+        return cleaned
+    }
+
+    private static func passLine(in text: String) -> (type: String, suffix: String)? {
+        let pattern = #"((?:Imagine|Enchant|Believe|Inspire|Dream|Magic) Key(?: Pass)?)\s*\((\d{4,})\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: range),
+              match.numberOfRanges > 2,
+              let typeRange = Range(match.range(at: 1), in: text),
+              let idRange = Range(match.range(at: 2), in: text) else { return nil }
+        return (String(text[typeRange]), String(text[idRange]))
+    }
+
+    private static func stripPartyChrome(_ text: String) -> String {
+        var cleaned = text
+        let phrases = [
+            "Create Your Party",
+            "Magic Key Pass",
+            "2 of 2 Reservations Available",
+            "Reservations Available"
+        ]
+        for phrase in phrases {
+            cleaned = cleaned.replacingOccurrences(of: phrase, with: " ", options: [.caseInsensitive])
+        }
+        return cleaned.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func sessionIsExpired(loginPageVisible: Bool, webViewShowsSignedInParty: Bool, httpStatus: Int?) -> Bool {
