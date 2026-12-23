@@ -78,7 +78,7 @@ final class SessionWatchAndLogTests: XCTestCase {
         )
         XCTAssertTrue(idle.hasPrefix("Idle · Last check "))
         XCTAssertTrue(idle.contains("Next in 42s"))
-        XCTAssertTrue(idle.contains("Verified (4 passes)"))
+        XCTAssertTrue(idle.contains("Verified (4 passes)"), idle)
     }
 
     func testActivityLogRingBufferRedactsSecrets() {
@@ -89,8 +89,8 @@ final class SessionWatchAndLogTests: XCTestCase {
 
         log.record("Cookie: pep_oauth_token=super-secret-token")
         log.record("Authorization: Bearer abc.def.ghi")
-        XCTAssertFalse(log.exportedText.contains("super-secret-token"))
-        XCTAssertFalse(log.exportedText.contains("abc.def.ghi"))
+        XCTAssertFalse(log.exportedText.contains("super-secret-token"), log.exportedText)
+        XCTAssertFalse(log.exportedText.contains("abc.def.ghi"), log.exportedText)
         XCTAssertTrue(log.exportedText.contains("<redacted>"))
 
         for index in 0..<450 {

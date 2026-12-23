@@ -82,8 +82,8 @@ enum LogRedactor {
     static func redact(_ text: String) -> String {
         var redacted = text
         let patterns = [
-            #"(?i)(cookie|set-cookie|authorization|access_token|refresh_token|password|pep_oauth_token)\s*[:=]\s*[^;\s]+"#,
             #"(?i)bearer\s+[A-Za-z0-9._\-]+"#,
+            #"(?i)(cookie|set-cookie|authorization|access_token|refresh_token|password|pep_oauth_token)\s*[:=]\s*.+"#,
             #"(?i)(SWID|TPR-DLR)=[^;\s]+"#
         ]
         for pattern in patterns {
@@ -104,9 +104,9 @@ enum PollStatusFormatter {
         now: Date,
         detail: String?
     ) -> String {
-        let mode = verified ? "Verified · \(passCount) passes" : (detail ?? "Unverified")
+        let mode = verified ? "Verified (\(passCount) passes)" : (detail ?? "Unverified")
         if checking {
-            return "Checking \(dateCount) date\(dateCount == 1 ? "" : "s") (\(mode))…"
+            return "Checking \(dateCount) date\(dateCount == 1 ? "" : "s") (\(verified ? "Verified · \(passCount) passes" : mode))…"
         }
         let last = lastCheck.map { "Last check \(clock.string(from: $0))" } ?? "Last check —"
         let next: String
