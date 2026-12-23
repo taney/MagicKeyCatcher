@@ -2,7 +2,7 @@
 
 Native SwiftUI Disneyland Magic Key reservation availability monitor and quick-booker for iPhone and iPhone Duo.
 
-**Version 2.0.6** rebuilds availability around your signed-in Magic Key party. Pass scans no longer repeat every couple of seconds, and polling waits for the configured refresh interval. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
+**Version 2.0.6** rebuilds availability around your signed-in Magic Key party and fixes the lag in v2.0.5, where a hidden 1.5-second page-scan loop kept re-storing unchanged passes and rewriting app state every second or two even though the refresh interval was set to 60 seconds. The timer loop is gone, unchanged pass captures are ignored, and polling waits for the configured refresh interval. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
 
 MagicKeyCatcher is unofficial and is not affiliated with The Walt Disney Company.
 
@@ -36,6 +36,7 @@ If you are signed out or the Disney session expires, the home screen shows **Sig
 - **Verbose Log** in Settings → Diagnostics & Activity Log, with a Verbose logging toggle plus **Copy Log** and **Clear Log**; cookies, tokens, and passwords are redacted
 - Watch, Passes, and the background poller share one Disney session state, so saved passes keep the session marked active
 - Watch dates stay on the list until midnight Pacific Time instead of disappearing when UTC rolls to the next day
+- **Lag fix (v2.0.6):** no repeating 1.5-second pass scan; duplicate pass captures no longer rewrite state or spam `Pass scan stored` lines in the Verbose Log; activity log saves are debounced and written off the main thread; the Verbose Log uses a lazy list so it stays responsive
 
 ## Requirements
 
@@ -59,7 +60,7 @@ The app uses no third-party Swift packages.
 
 GitHub Actions builds an unsigned IPA named `MagicKeyCatcher-v<version>-b<build>-unsigned.ipa` and attaches that `.ipa` directly to the release (no zip wrapper).
 
-Latest build: [MagicKeyCatcher v2.0.5 (build 19)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.5-b19) — [MagicKeyCatcher-v2.0.5-b19-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.5-b19/MagicKeyCatcher-v2.0.5-b19-unsigned.ipa)
+Latest build: [MagicKeyCatcher v2.0.6 (build 20)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.6-b20) — [MagicKeyCatcher-v2.0.6-b20-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.6-b20/MagicKeyCatcher-v2.0.6-b20-unsigned.ipa) (4,091,540 bytes)
 
 1. Download the `.ipa` from the latest GitHub Release.
 2. Install it with AltStore, Sideloadly, or another IPA installer you already use.
@@ -94,6 +95,7 @@ Unit tests cover:
 - shared signed-in session state across Passes and Watch
 - Pacific Time same-day watchlist pruning
 - status monitor text and activity log redaction with ring-buffer limit
+- duplicate pass captures leaving stored passes unchanged and poll scheduling that respects the refresh interval
 
 ```bash
 xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPhone 16' test
@@ -105,6 +107,7 @@ Disney credentials stay in the on-device WebKit cookie store. Pass identifiers a
 
 ## Changelog
 
+- **v2.0.6 (build 20):** Fixes the v2.0.5 lag. Removed the 1.5-second DOM pass-scan loop and its mutation observer; unchanged pass captures and sign-in status no longer republish state or log `Pass scan stored` every second or two; scheduled polls are skipped until the configured refresh interval (for example 60 seconds) has elapsed; activity log persistence is debounced and moved to a background queue; the Verbose Log screen renders with a lazy list.
 - **v2.0.5 (build 19):** Watch, Passes, and the poller share one Disney session state; watch dates stay until midnight Pacific Time; single-line status monitor on the Watch screen; Verbose Log in Settings with redaction; bearer tokens are fully redacted in the log.
 - **v2.0.4 (build 17):** Pass capture scans frames and shadow roots and tolerates the `Age 3+` line; **Scan Page Now** in the Disney sheet; empty scans no longer mark the session expired.
 - **v2.0.3 (build 14):** Reads Create Your Party shadow-DOM rows and reservation API responses; Detect Passes shows loading and a result.
