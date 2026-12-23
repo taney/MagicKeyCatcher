@@ -1,0 +1,85 @@
+import Foundation
+
+enum CalendarDayKind: Equatable {
+    case available(parks: ParkAvailabilityLabel)
+    case soldOut
+    case blockedOut
+    case past
+    case notChecked
+    case loading
+}
+
+enum ParkAvailabilityLabel: String, Equatable {
+    case disneyland = "DL"
+    case californiaAdventure = "DCA"
+    case both = "Both"
+}
+
+enum CalendarAvailability {
+    static func kind(
+        date: String,
+        day: DayAvailability?,
+        preference: ParkPreference,
+        verified: DateAvailabilityResult?,
+        loading: Bool,
+        today: String = ParkCalendar.todayString()
+    ) -> CalendarDayKind {
+        if date < today { return .past }
+        guard let day else { return loading ? .loading : .notChecked }
+
+        let relevant = parks(for: preference)
+        let statuses = relevant.compactMap { day.parks[$0] }
+        if !statuses.isEmpty && statuses.allSatisfy(\.blocked) {
+            return .blockedOut
+        }
+
+        if let verified, verified.source == .verifiedSignedIn, verified.parkPreference == preference {
+            if verified.verifiedAvailable {
+                return .available(parks: label(for: Set(verified.availableParks), preference: preference))
+            }
+            if statuses.contains(where: \.blocked) && !day.isAvailable(for: preference) {
+                return .blockedOut
+            }
+            return .soldOut
+        }
+
+        if day.isAvailable(for: preference) {
+            return .available(parks: label(for: day.availableParkIds, preference: preference))
+        }
+        if statuses.contains(where: \.blocked) {
+            return .blockedOut
+        }
+        return .soldOut
+    }
+
+    static func productType(from passType: String) -> String? {
+        let lowered = passType.lowercased()
+        if lowered.contains("imagine") { return "imagine-key-pass" }
+        if lowered.contains("inspire") { return "inspire-key-pass" }
+        if lowered.contains("believe") { return "believe-key-pass" }
+        if lowered.contains("enchant") { return "enchant-key-pass" }
+        if lowered.contains("dream") { return "dream-key-pass" }
+        return nil
+    }
+
+    private static func parks(for preference: ParkPreference) -> [String] {
+        switch preference {
+        case .disneylandPark: return [ParkPreference.disneylandPark.rawValue]
+        case .californiaAdventure: return [ParkPreference.californiaAdventure.rawValue]
+        case .either: return [ParkPreference.disneylandPark.rawValue, ParkPreference.californiaAdventure.rawValue]
+        }
+    }
+
+    private static func label(for parks: Set<String>, preference: ParkPreference) -> ParkAvailabilityLabel {
+        let dl = parks.contains(ParkPreference.disneylandPark.rawValue)
+        let dca = parks.contains(ParkPreference.californiaAdventure.rawValue)
+        switch preference {
+        case .disneylandPark: return .disneyland
+        case .californiaAdventure: return .californiaAdventure
+        case .either:
+            if dl && dca { return .both }
+            if dca { return .californiaAdventure }
+            return .disneyland
+        }
+    }
+}

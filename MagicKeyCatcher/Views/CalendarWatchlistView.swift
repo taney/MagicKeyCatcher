@@ -12,7 +12,27 @@ struct CalendarWatchlistView: View {
             detailPane
         }
         .navigationTitle("Calendar & Watchlist")
-        .onAppear { park = model.settings.defaultParkPreference }
+        .onAppear {
+            park = model.settings.defaultParkPreference
+            Task { await model.loadCalendar() }
+        }
+        .onChange(of: monthOffset) { _, _ in
+            Task { await model.loadCalendar() }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await model.loadCalendar(force: true) }
+                } label: {
+                    if model.isLoadingCalendar {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .accessibilityLabel("Refresh calendar")
+            }
+        }
     }
 
     private var calendarPane: some View {
@@ -34,16 +54,26 @@ struct CalendarWatchlistView: View {
                     }
                 }
 
-                if model.needsSignIn && model.settings.allowPublicCalendarPreview {
-                    Text("Public Calendar (Unverified)")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.yellow.opacity(0.3), in: Capsule())
-                    Text("These colors come from Disney’s public blockout calendar and are not pass-verified.")
+                calendarLegend
+                if model.isLoadingCalendar && model.calendarDays.isEmpty {
+                    ProgressView("Loading this month…")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
+                if let error = model.calendarError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Calendar could not be loaded. \(error)")
+                            .font(.caption)
+                        Button("Retry") {
+                            Task { await model.loadCalendar(force: true) }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(10)
+                    .background(model.parkTheme.soldOut.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                Text("Public calendar colors are unverified until a signed-in pass check confirms the date.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if let selected = model.selectedDate {
                     compactDetail(for: selected)
                 }
@@ -60,15 +90,18 @@ struct CalendarWatchlistView: View {
                     Text(ParkCalendar.displayString(for: selected))
                         .font(.title3.weight(.semibold))
                     let result = currentResult(for: selected)
+                    Text(detailTitle(for: selected))
+                        .font(.subheadline.weight(.semibold))
                     AvailabilityBadge(result: result)
                     if result?.isFalsePositive == true {
                         Text("False positive filtered: the public calendar is open, but at least one selected pass is sold out.")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(model.parkTheme.soldOut)
                     }
                     Button("Watch this date") {
                         model.addWatch(date: selected, park: park)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(dayKind(for: selected) == .blockedOut)
                     if result?.verifiedAvailable == true {
                         Button("Book") {
                             model.presentBrowser(bookingDate: selected)
@@ -149,20 +182,27 @@ struct CalendarWatchlistView: View {
         if day.isEmpty {
             Color.clear.frame(height: 44)
         } else {
-            let result = currentResult(for: day)
+            let kind = dayKind(for: day)
             let watched = model.watchlist.contains { $0.date == day }
+            let selected = model.selectedDate == day
             Button {
                 model.selectedDate = day
             } label: {
                 VStack(spacing: 2) {
                     Text(String(day.suffix(2)).replacingOccurrences(of: "^0", with: "", options: .regularExpression))
                         .font(.subheadline.weight(.semibold))
-                    Circle()
-                        .fill(color(for: result))
-                        .frame(width: 6, height: 6)
+                        .strikethrough(kind == .blockedOut)
+                    Text(tileCaption(kind))
+                        .font(.system(size: 8, weight: .semibold))
+                        .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(watched ? Color.accentColor.opacity(0.15) : Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .foregroundStyle(kind == .past ? Color.secondary : Color.primary)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(tileColor(kind).opacity(kind == .notChecked || kind == .loading ? 0.18 : 0.34), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(selected || watched ? model.parkTheme.accent : Color.clear, lineWidth: selected ? 2 : 1)
+                }
             }
             .buttonStyle(.plain)
         }
@@ -174,17 +214,20 @@ struct CalendarWatchlistView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(ParkCalendar.displayString(for: selected))
                 .font(.headline)
+            Text(detailTitle(for: selected))
+                .font(.subheadline.weight(.semibold))
             AvailabilityBadge(result: result)
             if result?.isFalsePositive == true {
                 Text("False positive filtered: the public calendar is open, but at least one selected pass is sold out.")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(model.parkTheme.soldOut)
             }
             HStack {
                 Button("Watch this date") {
                     model.addWatch(date: selected, park: park)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(dayKind(for: selected) == .blockedOut)
                 if result?.verifiedAvailable == true {
                     Button("Book") {
                         model.presentBrowser(bookingDate: selected)
@@ -198,17 +241,63 @@ struct CalendarWatchlistView: View {
     }
 
     private func currentResult(for day: String) -> DateAvailabilityResult? {
-        if model.needsSignIn {
-            return model.publicPreview.first(where: { $0.date == day })
-        }
-        return model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"] ?? model.snapshot?.resultsByDate[day]
+        model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"] ?? model.result(for: day, park: park)
     }
 
-    private func color(for result: DateAvailabilityResult?) -> Color {
-        guard let result else { return .clear }
-        if result.source == .verifiedSignedIn {
-            return result.verifiedAvailable ? .green : .secondary.opacity(0.4)
+    private func dayKind(for day: String) -> CalendarDayKind {
+        CalendarAvailability.kind(
+            date: day,
+            day: model.calendarDay(for: day),
+            preference: park,
+            verified: model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"],
+            loading: model.isLoadingCalendar
+        )
+    }
+
+    private func tileCaption(_ kind: CalendarDayKind) -> String {
+        switch kind {
+        case .available(let parks): return parks.rawValue
+        case .soldOut: return "Sold out"
+        case .blockedOut: return "Blocked"
+        case .past: return "Past"
+        case .loading: return "…"
+        case .notChecked: return " "
         }
-        return result.publicCalendarAvailable == true ? .yellow : .secondary.opacity(0.3)
+    }
+
+    private func tileColor(_ kind: CalendarDayKind) -> Color {
+        switch kind {
+        case .available: return model.parkTheme.available
+        case .soldOut: return model.parkTheme.soldOut
+        case .blockedOut: return model.parkTheme.blockedOut
+        case .past, .notChecked, .loading: return Color.secondary
+        }
+    }
+
+    private func detailTitle(for day: String) -> String {
+        switch dayKind(for: day) {
+        case .available(let parks): return "Available · \(parks.rawValue)"
+        case .soldOut: return "Sold Out"
+        case .blockedOut: return "Blocked out"
+        case .past: return "Past date"
+        case .loading: return "Checking…"
+        case .notChecked: return model.calendarError == nil ? "Not checked" : "Calendar unavailable"
+        }
+    }
+
+    private var calendarLegend: some View {
+        HStack(spacing: 10) {
+            legendDot(model.parkTheme.available, "Available")
+            legendDot(model.parkTheme.soldOut, "Sold Out")
+            legendDot(model.parkTheme.blockedOut, "Blocked Out")
+        }
+        .font(.caption2)
+    }
+
+    private func legendDot(_ color: Color, _ title: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(title)
+        }
     }
 }

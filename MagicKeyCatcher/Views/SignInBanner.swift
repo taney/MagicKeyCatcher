@@ -40,7 +40,7 @@ struct SignInBanner: View {
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -60,9 +60,9 @@ struct AvailabilityBadge: View {
     }
 
     private func background(verified: Bool, unverifiedOpen: Bool) -> Color {
-        if verified { return .green }
-        if unverifiedOpen { return .yellow.opacity(0.35) }
-        if result?.isFalsePositive == true { return .orange.opacity(0.35) }
+        if verified { return ParkTheme.castleNight.available }
+        if unverifiedOpen { return Color.accentColor.opacity(0.28) }
+        if result?.isFalsePositive == true { return ParkTheme.castleNight.soldOut.opacity(0.35) }
         return Color.secondary.opacity(0.15)
     }
 }

@@ -55,7 +55,7 @@ struct HomeView: View {
                 .padding(.vertical, 12)
         }
         .buttonStyle(.borderedProminent)
-        .tint(.orange)
+        .tint(model.parkTheme.accent)
         .accessibilityHint("Adds today to the watchlist and checks signed-in availability")
     }
 
@@ -105,7 +105,7 @@ struct PollStatusBar: View {
                         .controlSize(.small)
                 } else {
                     Circle()
-                        .fill(model.hasActiveDisneySession ? Color.green : Color.orange)
+                        .fill(model.hasActiveDisneySession ? model.parkTheme.available : model.parkTheme.soldOut)
                         .frame(width: 8, height: 8)
                 }
                 Text(model.monitorLine(now: context.date))
@@ -144,7 +144,7 @@ struct WatchlistRow: View {
             if result?.isFalsePositive == true {
                 Text("Public calendar looked open, but signed-in pass availability is sold out.")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(model.parkTheme.soldOut)
             }
             HStack {
                 if result?.verifiedAvailable == true {

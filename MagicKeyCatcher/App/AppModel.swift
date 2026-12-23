@@ -37,6 +37,11 @@ final class AppModel: ObservableObject {
     @Published var passes: [MagicKeyPass]
     @Published var snapshot: AvailabilitySnapshot?
     @Published var publicPreview: [DateAvailabilityResult] = []
+    @Published var calendarDays: [DayAvailability] = []
+    @Published var calendarError: String?
+    @Published var isLoadingCalendar = false
+    @Published var parkTheme: ParkTheme = ParkTheme.stored()
+    private var calendarCacheKey: String?
     @Published var isRefreshing = false
     @Published var statusMessage = "Sign in to verify pass availability."
     @Published var lastCheckAt: Date?
@@ -232,6 +237,42 @@ final class AppModel: ObservableObject {
             BackgroundRefresh.schedule()
         default:
             break
+        }
+    }
+
+    var calendarProductType: String {
+        if let passType = selectedPasses.first?.passType,
+           let mapped = CalendarAvailability.productType(from: passType) {
+            return mapped
+        }
+        return settings.publicCalendarProductType
+    }
+
+    func selectTheme(_ theme: ParkTheme) {
+        parkTheme = theme
+        theme.persist()
+    }
+
+    func calendarDay(for date: String) -> DayAvailability? {
+        calendarDays.first { $0.date == date }
+    }
+
+    func loadCalendar(force: Bool = false) async {
+        let key = calendarProductType
+        if !force, calendarCacheKey == key, !calendarDays.isEmpty { return }
+        guard !isLoadingCalendar else { return }
+        isLoadingCalendar = true
+        calendarError = nil
+        defer { isLoadingCalendar = false }
+        do {
+            let days = try await PublicCalendarClient.shared.fetch(productType: key, months: 6)
+            calendarDays = days
+            calendarCacheKey = key
+            publicPreview = AvailabilityIntersection.publicPreview(days: days, preference: settings.defaultParkPreference)
+            activityLog.record("Calendar loaded \(days.count) days for \(key)", verbose: true)
+        } catch {
+            calendarError = error.localizedDescription
+            activityLog.record("Calendar fetch failed · \(error.localizedDescription)")
         }
     }
 

@@ -7,12 +7,33 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("Appearance") {
-                Picker("Theme", selection: Binding(
+                Picker("Light or Dark", selection: Binding(
                     get: { model.settings.appearance },
                     set: { value in model.updateSettings { $0.appearance = value } }
                 )) {
                     ForEach(AppearanceMode.allCases) { mode in
                         Text(mode.title).tag(mode)
+                    }
+                }
+                ForEach(ParkTheme.allCases) { theme in
+                    Button {
+                        model.selectTheme(theme)
+                    } label: {
+                        HStack {
+                            HStack(spacing: 4) {
+                                Circle().fill(theme.accent).frame(width: 16, height: 16)
+                                Circle().fill(theme.accentSoft).frame(width: 16, height: 16)
+                                Circle().fill(theme.available).frame(width: 16, height: 16)
+                                Circle().fill(theme.soldOut).frame(width: 16, height: 16)
+                            }
+                            Text(theme.title)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if model.parkTheme == theme {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(theme.accent)
+                            }
+                        }
                     }
                 }
             }
