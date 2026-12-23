@@ -194,16 +194,17 @@ final class DisneySessionController: NSObject, ObservableObject {
                 bodies.forEach { mergePasses(PassCaptureParser.parseAPIJSON($0)) }
             }
             await CookieSync.syncFromWebView()
-            if PassCaptureParser.sessionIsExpired(
-                loginPageVisible: loginRequired && detectedPasses.isEmpty && pageLooksLikeLogin(webView.url),
-                webViewShowsSignedInParty: isSignedIn || !detectedPasses.isEmpty,
-                httpStatus: probeStatus
-            ) {
+            let loginPage = pageLooksLikeLogin(webView.url) || (loginRequired && detectedPasses.isEmpty && pageLooksLikeLogin(webView.url))
+            if loginPage && detectedPasses.isEmpty {
                 isSignedIn = false
                 loginRequired = true
-            } else if !detectedPasses.isEmpty || isSignedIn {
-                isSignedIn = true
-                loginRequired = false
+            } else if !detectedPasses.isEmpty || isSignedIn || !pageLooksLikeLogin(webView.url) {
+                // A failed background scan must not sign the user out while the
+                // Disney document is still the reservation flow.
+                if !detectedPasses.isEmpty || isSignedIn {
+                    isSignedIn = true
+                    loginRequired = false
+                }
             }
             lastCaptureError = nil
             updateDiagnostics(url: webView.url, status: probeStatus)

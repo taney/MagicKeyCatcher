@@ -53,7 +53,12 @@ enum ParkCalendar {
     }()
 
     static func todayString(now: Date = Date()) -> String {
-        dayFormatter.string(from: now)
+        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    static func isBeforeToday(_ day: String, now: Date = Date()) -> Bool {
+        day < todayString(now: now)
     }
 
     static func date(from day: String) -> Date? {

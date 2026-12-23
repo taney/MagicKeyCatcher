@@ -11,6 +11,7 @@ struct HomeView: View {
                 watchTodayButton
                 statusCard
                 watchlistSection
+                PollStatusBar()
                 VersionFooter()
             }
             .padding()
@@ -60,7 +61,7 @@ struct HomeView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(model.statusMessage)
+            Text(model.needsSignIn ? model.statusMessage : (model.hasActiveDisneySession && model.statusMessage.localizedCaseInsensitiveContains("sign in") ? "Session active. Verified checks use the signed-in Disney session." : model.statusMessage))
                 .font(.subheadline)
             HStack {
                 Label("\(model.selectedPasses.count) passes selected", systemImage: "checkmark.seal")
@@ -89,6 +90,34 @@ struct HomeView: View {
                     WatchlistRow(item: item)
                 }
             }
+        }
+    }
+}
+
+struct PollStatusBar: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: 8) {
+                if model.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Circle()
+                        .fill(model.hasActiveDisneySession ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                }
+                Text(model.monitorLine(now: context.date))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityLabel(model.monitorLine(now: context.date))
         }
     }
 }

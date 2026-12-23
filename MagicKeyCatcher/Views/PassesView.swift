@@ -15,7 +15,7 @@ struct PassesView: View {
                 SignInBanner()
 
                 HStack {
-                    Button(session.isSignedIn ? "Session active" : "Sign In") {
+                    Button(model.sessionActiveLabel) {
                         model.presentBrowser()
                     }
                     .buttonStyle(.borderedProminent)

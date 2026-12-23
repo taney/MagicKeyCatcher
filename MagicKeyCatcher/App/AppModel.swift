@@ -39,6 +39,9 @@ final class AppModel: ObservableObject {
     @Published var publicPreview: [DateAvailabilityResult] = []
     @Published var isRefreshing = false
     @Published var statusMessage = "Sign in to verify pass availability."
+    @Published var lastCheckAt: Date?
+    @Published var nextPollAt: Date?
+    @Published var pollDetail = "Waiting for first check"
     @Published var selectedSection: AppSection = .home
     @Published var selectedDate: String?
     @Published var bookingDate: String?
@@ -49,17 +52,23 @@ final class AppModel: ObservableObject {
     private var browserGate = BrowserPresentationGate()
 
     let session: DisneySessionController
+    let activityLog: ActivityLog
     private let store: PersistenceStore
     private var pollTask: Task<Void, Never>?
     private var started = false
     private var cancellables = Set<AnyCancellable>()
 
-    init(store: PersistenceStore = .shared, liveSession: Bool = true) {
+    init(store: PersistenceStore = .shared, liveSession: Bool = true, activityLog: ActivityLog? = nil) {
         self.store = store
+        self.activityLog = activityLog ?? ActivityLog.shared
         self.session = DisneySessionController(liveWebViews: liveSession)
         self.settings = store.loadSettings()
-        self.watchlist = store.loadWatchlist()
+        let loadedWatchlist = store.loadWatchlist()
+        self.watchlist = WatchlistPruner.prune(loadedWatchlist)
         self.passes = store.loadPasses()
+        if self.watchlist.count != loadedWatchlist.count {
+            store.saveWatchlist(self.watchlist)
+        }
         session.objectWillChange
             .sink { [weak self] _ in
                 guard let self else { return }
@@ -119,12 +128,38 @@ final class AppModel: ObservableObject {
         return selected.isEmpty ? passes : selected
     }
 
+    /// One session flag for Passes, Watch, Calendar, and the poller.
+    /// A stored Magic Key party counts as an active session unless Disney's login page is confirmed.
+    var hasActiveDisneySession: Bool {
+        if session.loginRequired && passes.isEmpty && session.detectedPasses.isEmpty {
+            return false
+        }
+        return session.isSignedIn || !passes.isEmpty || !session.detectedPasses.isEmpty
+    }
+
     var needsSignIn: Bool {
-        !session.isSignedIn
+        !hasActiveDisneySession
     }
 
     var needsPassSync: Bool {
-        session.isSignedIn && selectedPasses.isEmpty
+        hasActiveDisneySession && selectedPasses.isEmpty
+    }
+
+    var sessionActiveLabel: String {
+        hasActiveDisneySession ? "Session active" : "Sign In"
+    }
+
+    func monitorLine(now: Date = Date()) -> String {
+        PollStatusFormatter.line(
+            checking: isRefreshing,
+            dateCount: watchlist.count,
+            verified: hasActiveDisneySession && !selectedPasses.isEmpty,
+            passCount: selectedPasses.count,
+            lastCheck: lastCheckAt,
+            nextPoll: nextPollAt,
+            now: now,
+            detail: pollDetail
+        )
     }
 
     func detectPasses() async {
@@ -225,6 +260,7 @@ final class AppModel: ObservableObject {
         }
         passes = merged
         persistPasses()
+        activityLog.record("Pass scan stored \(passes.count) passes", verbose: true)
     }
 
     func setPassSelected(_ visualId: String, isSelected: Bool) {
@@ -283,11 +319,17 @@ final class AppModel: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        pruneWatchlist()
+        activityLog.record("Poll start · reason \(reason) · dates \(watchlist.count)")
         await session.refreshPartyDetection()
         mergeDetectedPasses()
+        activityLog.record(
+            "Session \(hasActiveDisneySession ? "active" : "signed out") · loginPage \(session.loginRequired) · passes \(selectedPasses.count) · \(selectedPasses.map(\.passType).filter { !$0.isEmpty }.joined(separator: ", "))",
+            verbose: true
+        )
 
         let start = ParkCalendar.todayString()
-        let end = ParkCalendar.dayFormatter.string(from: ParkCalendar.addingMonths(4))
+        let end = ParkCalendar.todayString(now: ParkCalendar.addingMonths(4))
         var publicDays: [DayAvailability] = []
         if settings.allowPublicCalendarPreview || needsSignIn {
             publicDays = (try? await PublicCalendarClient.shared.fetch(productType: settings.publicCalendarProductType)) ?? []
@@ -303,7 +345,10 @@ final class AppModel: ObservableObject {
                 errorMessage: "Sign In Required for Verified Pass Availability"
             )
             statusMessage = "Sign In Required for Verified Pass Availability"
+            pollDetail = "Public Calendar Fallback · Disney login required"
+            activityLog.record("Check mode Public Calendar Fallback · Disney login required")
             await applyWatchlistResults(verified: false)
+            finishPoll(reason: reason)
             return
         }
 
@@ -316,11 +361,15 @@ final class AppModel: ObservableObject {
                 errorMessage: "Signed in, but no Magic Key passes are synced yet."
             )
             statusMessage = "Signed in. Sync Magic Key passes to verify availability."
+            pollDetail = "Public Calendar Fallback · no passes synced"
+            activityLog.record("Check mode Public Calendar Fallback · signed in but no passes synced")
             await applyWatchlistResults(verified: false)
+            finishPoll(reason: reason)
             return
         }
 
         do {
+            activityLog.record("Check mode Verified Pass Availability · \(selectedPasses.count) passes")
             let calendars = try await session.fetchSignedInAvailability(
                 passes: selectedPasses,
                 startDate: start,
@@ -351,19 +400,56 @@ final class AppModel: ObservableObject {
                 errorMessage: nil
             )
             statusMessage = "Verified against \(selectedPasses.count) signed-in pass\(selectedPasses.count == 1 ? "" : "es")."
+            pollDetail = "Verified (\(selectedPasses.count) passes)"
             await applyWatchlistResults(verified: true)
+            logWatchlistResults(verified: true)
+            finishPoll(reason: reason)
         } catch {
             snapshot = AvailabilitySnapshot(
                 fetchedAt: Date(),
                 source: .publicCalendarUnverified,
-                signedIn: session.isSignedIn,
+                signedIn: hasActiveDisneySession,
                 resultsByDate: [:],
                 errorMessage: error.localizedDescription
             )
-            statusMessage = session.isSignedIn
+            statusMessage = hasActiveDisneySession
                 ? "Signed-in availability check failed. Public calendar remains unverified."
                 : "Sign In Required for Verified Pass Availability"
+            pollDetail = "Public Calendar Fallback · \(error.localizedDescription)"
+            activityLog.record("Check mode Public Calendar Fallback · \(error.localizedDescription)")
             await applyWatchlistResults(verified: false)
+            logWatchlistResults(verified: false)
+            finishPoll(reason: reason)
+        }
+    }
+
+    private func pruneWatchlist(now: Date = Date()) {
+        let pruned = WatchlistPruner.prune(watchlist, now: now)
+        if pruned.count != watchlist.count {
+            let removed = watchlist.filter { item in !pruned.contains(where: { $0.id == item.id }) }.map(\.date)
+            watchlist = pruned
+            store.saveWatchlist(watchlist)
+            activityLog.record("Pruned past watch dates in Pacific Time: \(removed.joined(separator: ", "))")
+        }
+    }
+
+    private func finishPoll(reason: String) {
+        lastCheckAt = Date()
+        activityLog.record("Poll end · reason \(reason) · \(pollDetail)")
+    }
+
+    private func logWatchlistResults(verified: Bool) {
+        for item in watchlist {
+            let result = snapshot?.resultsByDate["\(item.date)|\(item.parkPreference.rawValue)"] ?? snapshot?.resultsByDate[item.date]
+            let label: String
+            if verified, result?.verifiedAvailable == true {
+                label = "Verified Available"
+            } else if verified {
+                label = "Unavailable"
+            } else {
+                label = "Public Calendar (Unverified)"
+            }
+            activityLog.record("\(item.date): \(label)", verbose: true)
         }
     }
 
@@ -404,7 +490,10 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 let base = Double(self.settings.refreshInterval.rawValue)
                 let jitter = Double.random(in: 0...Double(max(self.settings.jitterSeconds, 0)))
-                try? await Task.sleep(nanoseconds: UInt64((base + jitter) * 1_000_000_000))
+                let delay = base + jitter
+                self.nextPollAt = Date().addingTimeInterval(delay)
+                self.activityLog.record("Next poll scheduled in \(Int(delay))s", verbose: true)
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 if Task.isCancelled { return }
                 await self.refresh(reason: "poll")
             }

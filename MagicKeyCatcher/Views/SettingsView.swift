@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
@@ -87,6 +88,16 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Diagnostics & Activity Log") {
+                Toggle("Verbose logging", isOn: Binding(
+                    get: { model.activityLog.verboseEnabled },
+                    set: { model.activityLog.verboseEnabled = $0 }
+                ))
+                NavigationLink("Verbose Log") {
+                    ActivityLogView()
+                }
+            }
+
             Section("About") {
                 LabeledContent("Version", value: AppVersion.marketing)
                 LabeledContent("Build", value: AppVersion.build)
@@ -96,5 +107,32 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+}
+
+struct ActivityLogView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var revision = 0
+
+    var body: some View {
+        List(model.activityLog.entries.reversed()) { entry in
+            Text(entry.line)
+                .font(.caption.monospaced())
+        }
+        .navigationTitle("Verbose Log")
+        .onReceive(model.activityLog.objectWillChange) { _ in
+            revision += 1
+        }
+        .id(revision)
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Copy Log") {
+                    UIPasteboard.general.string = model.activityLog.exportedText
+                }
+                Button("Clear Log", role: .destructive) {
+                    model.activityLog.clear()
+                }
+            }
+        }
     }
 }
