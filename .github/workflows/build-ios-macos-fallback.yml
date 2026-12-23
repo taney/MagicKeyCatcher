@@ -1,9 +1,6 @@
 name: Build iOS IPA (macOS fallback)
 
 "on":
-  push:
-    branches:
-      - cursor/magickeycatcher-v2-4e2b
   workflow_dispatch:
 
 permissions:
