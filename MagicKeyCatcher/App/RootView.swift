@@ -28,14 +28,14 @@ struct RootView: View {
         .background {
             DisneyBrowserModalPresenter(
                 isPresented: model.isBrowserPresented,
-                presentationRequest: model.browserPresentationRequest,
                 bookingDate: model.bookingDate,
                 model: model,
                 session: session,
                 onUserDismiss: {
                     model.dismissBrowserFromUser()
                     model.handleBrowserDismissedByUser()
-                }
+                },
+                presentationRequest: model.browserPresentationRequest
             )
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)

@@ -54,9 +54,9 @@ struct DisneyBrowserModalPresenter: UIViewControllerRepresentable {
         static let browserIdentifier = "mkc.disneyBrowser"
         var presentationRequest = 0
         private var retryScheduled = false
-        private var droppedPresentationRetries = 0
-        private var busyRetries = 0
-        private var lastSeenRequest = -1
+        var droppedPresentationRetries = 0
+        var busyRetries = 0
+        var lastSeenRequest = -1
 
         init(onUserDismiss: @escaping () -> Void) {
             self.onUserDismiss = onUserDismiss
