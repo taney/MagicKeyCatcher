@@ -83,6 +83,8 @@ final class DisneySessionController: NSObject, ObservableObject {
         captureDiagnostics = "Session cleared"
         syncStatus = "Sign in to sync passes"
 
+        guard liveWebViews else { return }
+
         let dataStore = WKWebsiteDataStore.default()
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         let cookieStore = dataStore.httpCookieStore
@@ -101,7 +103,6 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         URLCache.shared.removeAllCachedResponses()
 
-        guard liveWebViews else { return }
         sessionWebView.stopLoading()
         browserWebView.stopLoading()
         sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))

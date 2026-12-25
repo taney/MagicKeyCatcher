@@ -412,7 +412,9 @@ final class AppModel: ObservableObject {
             waited += 1
         }
         await refresh(reason: reason, force: true)
-        startForegroundPolling()
+        if session.liveWebViews {
+            startForegroundPolling()
+        }
     }
 
     func refresh(reason: String) async {
@@ -456,7 +458,7 @@ final class AppModel: ObservableObject {
         let start = ParkCalendar.todayString()
         let end = ParkCalendar.todayString(now: ParkCalendar.addingMonths(4))
         var publicDays: [DayAvailability] = []
-        if settings.allowPublicCalendarPreview || needsSignIn {
+        if session.liveWebViews && (settings.allowPublicCalendarPreview || needsSignIn) {
             publicDays = (try? await PublicCalendarClient.shared.fetch(productType: settings.publicCalendarProductType)) ?? []
             publicPreview = AvailabilityIntersection.publicPreview(days: publicDays, preference: settings.defaultParkPreference)
         }
