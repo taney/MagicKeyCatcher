@@ -11,17 +11,31 @@ final class SignedInAvailabilityClient {
 
     func fetch(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
         do {
-            return try await postV3(passes: passes, startDate: startDate, endDate: endDate)
+            return try await fetchOnce(passes: passes, startDate: startDate, endDate: endDate, bearerOverride: nil)
+        } catch {
+            // If the signed-in cookie token was rejected, retry once with a fresh client token.
+            guard AvailabilityCheckError.isAuthenticationFailure(error),
+                  Self.sessionCookieToken() != nil,
+                  let clientToken = await freshClientToken() else {
+                throw error
+            }
+            return try await fetchOnce(passes: passes, startDate: startDate, endDate: endDate, bearerOverride: clientToken)
+        }
+    }
+
+    private func fetchOnce(passes: [MagicKeyPass], startDate: String, endDate: String, bearerOverride: String?) async throws -> [DayAvailability] {
+        do {
+            return try await postV3(passes: passes, startDate: startDate, endDate: endDate, bearerOverride: bearerOverride)
         } catch {
             do {
-                return try await getV2(passes: passes, startDate: startDate, endDate: endDate)
+                return try await getV2(passes: passes, startDate: startDate, endDate: endDate, bearerOverride: bearerOverride)
             } catch {
                 throw AvailabilityCheckError.wrap(error, endpoint: "availability v2")
             }
         }
     }
 
-    private func postV3(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
+    private func postV3(passes: [MagicKeyPass], startDate: String, endDate: String, bearerOverride: String?) async throws -> [DayAvailability] {
         guard let url = URL(string: DisneyURLs.availabilityV3) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -31,7 +45,7 @@ final class SignedInAvailabilityClient {
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate))
-        if let token = await authorizationToken() {
+        if let token = await bearer(override: bearerOverride) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await data(for: request, endpoint: "availability v3")
@@ -39,14 +53,14 @@ final class SignedInAvailabilityClient {
         return try AvailabilityParser.parse(data: data)
     }
 
-    private func getV2(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
+    private func getV2(passes: [MagicKeyPass], startDate: String, endDate: String, bearerOverride: String?) async throws -> [DayAvailability] {
         let query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
         guard let url = URL(string: DisneyURLs.availabilityV2 + "?" + query) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        if let token = await authorizationToken() {
+        if let token = await bearer(override: bearerOverride) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, response) = try await data(for: request, endpoint: "availability v2")
@@ -62,11 +76,23 @@ final class SignedInAvailabilityClient {
         }
     }
 
+    private func bearer(override: String?) async -> String? {
+        if let override, !override.isEmpty { return override }
+        return await authorizationToken()
+    }
+
     private func authorizationToken() async -> String? {
         if let cookieToken = Self.sessionCookieToken() {
             return cookieToken
         }
         return try? await clientToken()
+    }
+
+    /// Disney's availability service accepts the anonymous client token issued by
+    /// `GET /profile-api/authentication/get-client-token/`. A stale signed-in cookie
+    /// token can be rejected with HTTP 401/403, so callers retry with this token.
+    func freshClientToken() async -> String? {
+        try? await clientToken()
     }
 
     /// Reads the signed-in Disney cookie copied from WKWebView. Never log this value.
@@ -84,7 +110,11 @@ final class SignedInAvailabilityClient {
     private func clientToken() async throws -> String {
         guard let url = URL(string: DisneyURLs.clientToken) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
-        request.httpMethod = "POST"
+        // Disney answers POST on get-client-token with HTTP 405 (Method not allowed).
+        // GET returns the client token that the availability API accepts.
+        request.httpMethod = "GET"
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await data(for: request, endpoint: "client token")
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

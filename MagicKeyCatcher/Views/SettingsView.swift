@@ -65,6 +65,23 @@ struct SettingsView: View {
                 ))
             }
 
+            Section("Disney session") {
+                Button {
+                    model.openDisneySession()
+                } label: {
+                    Label(model.hasActiveDisneySession ? "Open Disney Session / Re-sign In" : "Sign In to Disney", systemImage: "safari")
+                }
+                ClearSessionButton()
+                if let message = model.sessionResetMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text("Clearing cookies signs you out of Disney inside MagicKeyCatcher and removes synced passes so you can sign in fresh.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Default park") {
                 Picker("Park preference", selection: Binding(
                     get: { model.settings.defaultParkPreference },

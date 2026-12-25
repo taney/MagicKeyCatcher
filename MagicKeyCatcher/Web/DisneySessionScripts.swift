@@ -271,8 +271,9 @@ enum DisneySessionScripts {
           const payload = \(payloadJSON);
           async function readClientToken() {
             try {
+              // get-client-token answers POST with HTTP 405; GET returns the token.
               const response = await fetch('\(DisneyURLs.clientToken)', {
-                method: 'POST',
+                method: 'GET',
                 credentials: 'include',
                 headers: { 'Accept': 'application/json' }
               });

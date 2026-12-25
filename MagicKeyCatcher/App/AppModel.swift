@@ -54,6 +54,15 @@ final class AppModel: ObservableObject {
     @Published var isBrowserPresented = false
     @Published var isDetectingPasses = false
     @Published var detectPassesMessage: String?
+    /// Bumped on every request to open the Disney browser so the presenter retries.
+    @Published var browserPresentationRequest = 0
+    /// Short confirmation shown under Watch Today (added / already watched).
+    @Published var watchTodayMessage: String?
+    /// Outcome of the most recent availability check, shown in the status card and banner.
+    @Published var lastCheckOutcome: CheckOutcome = .notChecked
+    @Published var lastCheckDetail: String?
+    @Published var isClearingSession = false
+    @Published var sessionResetMessage: String?
     private var browserGate = BrowserPresentationGate()
 
     let session: DisneySessionController
@@ -106,6 +115,12 @@ final class AppModel: ObservableObject {
         session.ensureBrowserReady()
         browserGate.present()
         isBrowserPresented = true
+        browserPresentationRequest += 1
+    }
+
+    /// Opens the Disney session browser so the user can inspect the session or sign in again.
+    func openDisneySession() {
+        presentBrowser()
     }
 
     func dismissBrowserFromUser() {
@@ -170,12 +185,12 @@ final class AppModel: ObservableObject {
         PollStatusFormatter.line(
             checking: isRefreshing,
             dateCount: watchlist.count,
-            verified: hasActiveDisneySession && !selectedPasses.isEmpty,
+            verified: lastCheckOutcome == .verified,
             passCount: selectedPasses.count,
             lastCheck: lastCheckAt,
             nextPoll: nextPollAt,
             now: now,
-            detail: pollDetail
+            detail: lastCheckOutcome == .failed ? "Check failed · Public Calendar fallback" : pollDetail
         )
     }
 
@@ -337,8 +352,23 @@ final class AppModel: ObservableObject {
     }
 
     func watchToday() {
-        addWatch(date: ParkCalendar.todayString(), park: settings.defaultParkPreference)
-        Task { await refresh(reason: "watch-today") }
+        let today = ParkCalendar.todayString()
+        let park = settings.defaultParkPreference
+        let label = ParkCalendar.displayString(for: today)
+        if watchlist.contains(where: { $0.date == today && $0.parkPreference == park }) {
+            selectedDate = today
+            watchTodayMessage = "Today (\(label), \(park.displayName)) is already on your watchlist. Checking now…"
+        } else {
+            addWatch(date: today, park: park)
+            watchTodayMessage = "Added today, \(label) (\(park.displayName)). Checking now…"
+        }
+        activityLog.record("Watch Today · \(today) · \(park.displayName)")
+        Task {
+            await checkNow(reason: "watch-today")
+            if let detail = lastCheckDetail {
+                watchTodayMessage = (watchTodayMessage ?? "").replacingOccurrences(of: "Checking now…", with: detail)
+            }
+        }
     }
 
     func addWatch(date: String, park: ParkPreference) {
@@ -367,7 +397,34 @@ final class AppModel: ObservableObject {
         return publicPreview.first(where: { $0.date == date && $0.parkPreference == park })
     }
 
+    /// Runs an availability check immediately (Check Now, pull-to-refresh, Watch Today).
+    /// Waits for any in-flight check, bypasses the poll interval, and restarts the countdown.
+    func checkNow(reason: String) async {
+        if isBrowserPresented && !DisneyBrowserModalPresenter.Coordinator.isBrowserOnScreen() {
+            // The browser flag was left set although no sheet is on screen.
+            activityLog.record("Cleared a stale Disney browser flag before \(reason)")
+            isBrowserPresented = false
+            session.setBrowserVisible(false)
+        }
+        var waited = 0
+        while isRefreshing && waited < 300 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            waited += 1
+        }
+        await refresh(reason: reason, force: true)
+        startForegroundPolling()
+    }
+
     func refresh(reason: String) async {
+        await refresh(reason: reason, force: false)
+    }
+
+    private func refresh(reason: String, force: Bool) async {
+        if isBrowserPresented && reason != "browser-dismissed", !DisneyBrowserModalPresenter.Coordinator.isBrowserOnScreen() {
+            activityLog.record("Cleared a stale Disney browser flag before \(reason)", verbose: true)
+            isBrowserPresented = false
+            session.setBrowserVisible(false)
+        }
         if isBrowserPresented && reason != "browser-dismissed" {
             noteBrowserCaptureOrRefresh()
             await session.captureVisibleBrowserState()
@@ -375,7 +432,7 @@ final class AppModel: ObservableObject {
             return
         }
         guard !isRefreshing else { return }
-        if reason == "poll", !PollSchedule.allowsPoll(
+        if reason == "poll", !force, !PollSchedule.allowsPoll(
             lastStarted: lastPollStartedAt,
             interval: TimeInterval(settings.refreshInterval.rawValue),
             now: Date()
@@ -414,6 +471,7 @@ final class AppModel: ObservableObject {
             )
             statusMessage = "Sign In Required for Verified Pass Availability"
             pollDetail = "Public Calendar Fallback · Disney login required"
+            recordOutcome(.signedOut, detail: "Disney sign-in required · showing public calendar (unverified)")
             activityLog.record("Check mode Public Calendar Fallback · Disney login required")
             await applyWatchlistResults(verified: false)
             finishPoll(reason: reason)
@@ -430,6 +488,7 @@ final class AppModel: ObservableObject {
             )
             statusMessage = "Signed in. Sync Magic Key passes to verify availability."
             pollDetail = "Public Calendar Fallback · no passes synced"
+            recordOutcome(.noPasses, detail: "Signed in, but no passes synced · public calendar unverified")
             activityLog.record("Check mode Public Calendar Fallback · signed in but no passes synced")
             await applyWatchlistResults(verified: false)
             finishPoll(reason: reason)
@@ -469,6 +528,7 @@ final class AppModel: ObservableObject {
             )
             statusMessage = "Verified against \(selectedPasses.count) signed-in pass\(selectedPasses.count == 1 ? "" : "es")."
             pollDetail = "Verified (\(selectedPasses.count) passes)"
+            recordOutcome(.verified, detail: "Verified against \(selectedPasses.count) signed-in pass\(selectedPasses.count == 1 ? "" : "es")")
             await applyWatchlistResults(verified: true)
             logWatchlistResults(verified: true)
             finishPoll(reason: reason)
@@ -489,9 +549,53 @@ final class AppModel: ObservableObject {
             if AvailabilityCheckError.isAuthenticationFailure(error) {
                 activityLog.record("Verified availability was rejected (authentication required). The party page can still look signed in while loginPage is false; Disney did not accept the availability request.")
             }
+            recordOutcome(.failed, detail: failure)
             await applyWatchlistResults(verified: false)
             logWatchlistResults(verified: false)
             finishPoll(reason: reason)
+        }
+    }
+
+    private func recordOutcome(_ outcome: CheckOutcome, detail: String) {
+        lastCheckOutcome = outcome
+        lastCheckDetail = detail
+    }
+
+    var lastCheckFailedAuthentication: Bool {
+        guard lastCheckOutcome == .failed, let detail = lastCheckDetail else { return false }
+        return detail.localizedCaseInsensitiveContains("authentication required")
+            || detail.contains("HTTP 401") || detail.contains("HTTP 403")
+            || detail.localizedCaseInsensitiveContains("login page")
+    }
+
+    /// Wipes Disney cookies and WebKit storage, forgets synced passes and the last
+    /// error, reloads the hidden session page, and opens a fresh Disney sign-in.
+    func clearSessionAndCookies(openSignIn: Bool = true) async {
+        guard !isClearingSession else { return }
+        isClearingSession = true
+        defer { isClearingSession = false }
+        activityLog.record("Clear Cookies & Reset Session requested")
+        if isBrowserPresented {
+            dismissBrowserFromUser()
+            bookingDate = nil
+        }
+        await session.clearWebsiteDataAndReset()
+        passes = []
+        store.savePasses(passes)
+        settings.selectedVisualIds = []
+        settings.selectAllPasses = true
+        store.saveSettings(settings)
+        snapshot = nil
+        detectPassesMessage = nil
+        watchTodayMessage = nil
+        lastCheckOutcome = .notChecked
+        lastCheckDetail = nil
+        statusMessage = "Disney session cleared. Sign in to verify pass availability."
+        pollDetail = "Session cleared · sign in required"
+        sessionResetMessage = "Cookies and session cleared. Sign in to Disney again."
+        activityLog.record("Disney cookies, website data, synced passes, and last error cleared")
+        if openSignIn {
+            presentBrowser()
         }
     }
 
@@ -571,4 +675,13 @@ final class AppModel: ObservableObject {
             }
         }
     }
+}
+
+
+enum CheckOutcome: String, Equatable {
+    case notChecked
+    case verified
+    case failed
+    case signedOut
+    case noPasses
 }

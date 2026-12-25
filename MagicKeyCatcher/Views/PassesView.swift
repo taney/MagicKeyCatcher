@@ -15,15 +15,36 @@ struct PassesView: View {
                 SignInBanner()
 
                 HStack {
-                    Button(model.sessionActiveLabel) {
-                        model.presentBrowser()
+                    Button {
+                        model.openDisneySession()
+                    } label: {
+                        Label(model.sessionActiveLabel, systemImage: model.hasActiveDisneySession ? "person.crop.circle.badge.checkmark" : "person.crop.circle")
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityHint("Opens the Disney session page so you can inspect it or sign in again")
                     Button("Detect Passes") {
                         Task { await model.detectPasses() }
                     }
                     .buttonStyle(.bordered)
                     .disabled(model.isDetectingPasses)
+                }
+
+                if model.hasActiveDisneySession {
+                    Button {
+                        model.openDisneySession()
+                    } label: {
+                        Label("Open Disney Session / Re-sign In", systemImage: "safari")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                ClearSessionButton()
+
+                if let message = model.sessionResetMessage {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
 
                 if model.isDetectingPasses {
@@ -146,6 +167,38 @@ struct DisneyBrowserSheet: View {
                         )
                     }
                 }
+        }
+    }
+}
+
+/// Clears Disney cookies, WebKit storage, and synced passes after confirmation.
+struct ClearSessionButton: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var confirming = false
+
+    var body: some View {
+        Button(role: .destructive) {
+            confirming = true
+        } label: {
+            if model.isClearingSession {
+                ProgressView()
+            } else {
+                Label("Clear Cookies & Reset Session", systemImage: "trash")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(model.isClearingSession)
+        .confirmationDialog(
+            "Clear Disney cookies and reset the session?",
+            isPresented: $confirming,
+            titleVisibility: .visible
+        ) {
+            Button("Clear Cookies & Reset Session", role: .destructive) {
+                Task { await model.clearSessionAndCookies() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist is kept.")
         }
     }
 }

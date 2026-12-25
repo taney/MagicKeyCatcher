@@ -28,6 +28,7 @@ struct RootView: View {
         .background {
             DisneyBrowserModalPresenter(
                 isPresented: model.isBrowserPresented,
+                presentationRequest: model.browserPresentationRequest,
                 bookingDate: model.bookingDate,
                 model: model,
                 session: session,

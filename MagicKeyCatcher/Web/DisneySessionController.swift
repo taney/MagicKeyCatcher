@@ -72,6 +72,48 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
     }
 
+    /// Wipes Disney cookies, local storage, caches, and databases, then resets the
+    /// in-memory session so the next sign-in starts fresh.
+    func clearWebsiteDataAndReset() async {
+        detectedPasses = []
+        isSignedIn = false
+        loginRequired = false
+        lastCaptureError = nil
+        lastPageURL = DisneyURLs.selectParty.absoluteString
+        captureDiagnostics = "Session cleared"
+        syncStatus = "Sign in to sync passes"
+
+        let dataStore = WKWebsiteDataStore.default()
+        await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        let cookieStore = dataStore.httpCookieStore
+        let remaining: [HTTPCookie] = await withCheckedContinuation { continuation in
+            cookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+        for cookie in remaining {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                cookieStore.delete(cookie) { continuation.resume() }
+            }
+        }
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for cookie in cookies {
+                HTTPCookieStorage.shared.deleteCookie(cookie)
+            }
+        }
+        URLCache.shared.removeAllCachedResponses()
+
+        guard liveWebViews else { return }
+        sessionWebView.stopLoading()
+        browserWebView.stopLoading()
+        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    /// Test seam: mark the session signed in without a live web view.
+    func markSignedInForTesting() {
+        isSignedIn = true
+        loginRequired = false
+    }
+
     func reloadBrowser() {
         guard liveWebViews else { return }
         browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
