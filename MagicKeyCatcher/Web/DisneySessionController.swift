@@ -239,34 +239,78 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
+        var envelope = await fetchAvailabilityInWebView(passes: passes, startDate: startDate, endDate: endDate)
+        if let days = parsedDays(envelope) {
+            return days
+        }
+
+        if shouldRefreshSession(envelope) {
+            await refreshSignedInSession()
+            envelope = await fetchAvailabilityInWebView(passes: passes, startDate: startDate, endDate: endDate)
+            if let days = parsedDays(envelope) {
+                return days
+            }
+        }
+
+        do {
+            return try await SignedInAvailabilityClient.shared.fetch(
+                passes: passes,
+                startDate: startDate,
+                endDate: endDate
+            )
+        } catch {
+            if let status = envelope?.status, status == 401 || status == 403 {
+                let endpoint = envelope?.endpoint ?? "availability"
+                throw AvailabilityCheckError.authenticationRequired(endpoint: "availability \(endpoint) via Disney session", status: status)
+            }
+            throw AvailabilityCheckError.wrap(error, endpoint: "signed-in availability")
+        }
+    }
+
+    private func fetchAvailabilityInWebView(passes: [MagicKeyPass], startDate: String, endDate: String) async -> (status: Int, body: String, endpoint: String)? {
+        guard liveWebViews else { return nil }
         let payload = AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate)
-        let payloadJSON = String(data: try JSONSerialization.data(withJSONObject: payload), encoding: .utf8) ?? "{}"
+        let payloadJSON = String(data: (try? JSONSerialization.data(withJSONObject: payload)) ?? Data(), encoding: .utf8) ?? "{}"
         let v2Query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
         let functionBody = DisneySessionScripts.fetchAvailability(payloadJSON: payloadJSON, v2Query: v2Query)
         let webView = browserIsVisible ? browserWebView : sessionWebView
-
-        if let raw = try? await webView.callAsyncJavaScript(
+        let raw = try? await webView.callAsyncJavaScript(
             "return await \(functionBody)",
             arguments: [:],
             in: nil,
             contentWorld: .page
-        ),
-           let envelope = decodeEnvelope(raw),
-           envelope.status >= 200, envelope.status < 300,
-           let data = envelope.body.data(using: .utf8),
-           let days = try? AvailabilityParser.parse(data: data),
-           !days.isEmpty {
-            return days
-        }
-
-        return try await SignedInAvailabilityClient.shared.fetch(
-            passes: passes,
-            startDate: startDate,
-            endDate: endDate
         )
+        return decodeEnvelope(raw)
     }
 
-    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String)? {
+    private func parsedDays(_ envelope: (status: Int, body: String, endpoint: String)?) -> [DayAvailability]? {
+        guard let envelope,
+              envelope.status >= 200, envelope.status < 300,
+              let data = envelope.body.data(using: .utf8),
+              let days = try? AvailabilityParser.parse(data: data),
+              !days.isEmpty else {
+            return nil
+        }
+        return days
+    }
+
+    private func shouldRefreshSession(_ envelope: (status: Int, body: String, endpoint: String)?) -> Bool {
+        guard let envelope else { return true }
+        return envelope.status == 401 || envelope.status == 403 || envelope.status == 0
+    }
+
+    /// Reloads the hidden reservation document so WKWebView can renew cookies.
+    /// Does not navigate the visible Disney browser out from under the user.
+    private func refreshSignedInSession() async {
+        guard liveWebViews else { return }
+        await CookieSync.syncFromWebView()
+        if browserIsVisible { return }
+        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        await waitForSessionDocument()
+        await CookieSync.syncFromWebView()
+    }
+
+    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String, endpoint: String)? {
         let text: String
         if let string = raw as? String {
             text = string
@@ -283,7 +327,8 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         let status = (json["status"] as? Int) ?? (json["status"] as? NSNumber)?.intValue ?? 0
         let body = json["body"] as? String ?? ""
-        return (status, body)
+        let endpoint = json["endpoint"] as? String ?? "availability"
+        return (status, body, endpoint)
     }
 
     private func applyDetection(_ raw: Any?) {

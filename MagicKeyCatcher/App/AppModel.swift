@@ -71,7 +71,11 @@ final class AppModel: ObservableObject {
         self.settings = store.loadSettings()
         let loadedWatchlist = store.loadWatchlist()
         self.watchlist = WatchlistPruner.prune(loadedWatchlist)
-        self.passes = store.loadPasses()
+        let loadedPasses = store.loadPasses()
+        self.passes = PassCaptureParser.deduplicated(loadedPasses)
+        if self.passes.count != loadedPasses.count {
+            store.savePasses(self.passes)
+        }
         if self.watchlist.count != loadedWatchlist.count {
             store.saveWatchlist(self.watchlist)
         }
@@ -291,7 +295,12 @@ final class AppModel: ObservableObject {
     }
 
     func mergeDetectedPasses() {
-        let detected = session.detectedPasses
+        let collapsedStored = PassCaptureParser.deduplicated(passes)
+        if collapsedStored != passes {
+            passes = collapsedStored
+            persistPasses()
+        }
+        let detected = PassCaptureParser.deduplicated(session.detectedPasses)
         guard !detected.isEmpty else { return }
         var merged: [MagicKeyPass] = []
         for pass in detected {
@@ -469,13 +478,17 @@ final class AppModel: ObservableObject {
                 source: .publicCalendarUnverified,
                 signedIn: hasActiveDisneySession,
                 resultsByDate: [:],
-                errorMessage: error.localizedDescription
+                errorMessage: AvailabilityCheckError.describe(error)
             )
             statusMessage = hasActiveDisneySession
                 ? "Signed-in availability check failed. Public calendar remains unverified."
                 : "Sign In Required for Verified Pass Availability"
-            pollDetail = "Public Calendar Fallback · \(error.localizedDescription)"
-            activityLog.record("Check mode Public Calendar Fallback · \(error.localizedDescription)")
+            let failure = AvailabilityCheckError.describe(error)
+            pollDetail = "Public Calendar Fallback · \(failure)"
+            activityLog.record("Check mode Public Calendar Fallback · \(failure)")
+            if AvailabilityCheckError.isAuthenticationFailure(error) {
+                activityLog.record("Verified availability was rejected (authentication required). The party page can still look signed in while loginPage is false; Disney did not accept the availability request.")
+            }
             await applyWatchlistResults(verified: false)
             logWatchlistResults(verified: false)
             finishPoll(reason: reason)

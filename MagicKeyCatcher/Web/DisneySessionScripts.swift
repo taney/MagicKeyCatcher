@@ -269,24 +269,45 @@ enum DisneySessionScripts {
         """
         (async function() {
           const payload = \(payloadJSON);
+          async function readClientToken() {
+            try {
+              const response = await fetch('\(DisneyURLs.clientToken)', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Accept': 'application/json' }
+              });
+              const text = await response.text();
+              try {
+                const json = JSON.parse(text);
+                if (json && json.access_token) return String(json.access_token);
+              } catch (e) {}
+            } catch (e) {}
+            return '';
+          }
+          const token = await readClientToken();
+          function headers(extra) {
+            const value = Object.assign({ 'Accept': 'application/json' }, extra || {});
+            if (token) { value['Authorization'] = 'Bearer ' + token; }
+            return value;
+          }
           async function postV3() {
             const response = await fetch('\(DisneyURLs.availabilityV3)', {
               method: 'POST',
               credentials: 'include',
-              headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+              headers: headers({ 'Content-Type': 'application/json' }),
               body: JSON.stringify(payload)
             });
             const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v3' };
+            return { status: response.status, body: body, endpoint: 'v3', authorized: !!token };
           }
           async function getV2() {
             const response = await fetch('\(DisneyURLs.availabilityV2)?\(v2Query)', {
               method: 'GET',
               credentials: 'include',
-              headers: { 'Accept': 'application/json' }
+              headers: headers()
             });
             const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v2' };
+            return { status: response.status, body: body, endpoint: 'v2', authorized: !!token };
           }
           try {
             const v3 = await postV3();
@@ -294,7 +315,10 @@ enum DisneySessionScripts {
               return JSON.stringify(v3);
             }
             const v2 = await getV2();
-            return JSON.stringify(v2.status >= 200 && v2.status < 300 ? v2 : v3);
+            if (v2.status >= 200 && v2.status < 300) {
+              return JSON.stringify(v2);
+            }
+            return JSON.stringify((v2.status === 401 || v2.status === 403) ? v2 : v3);
           } catch (error) {
             try {
               const v2 = await getV2();

@@ -218,7 +218,114 @@ enum PassCaptureParser {
                 order.append(pass.visualId)
             }
         }
-        return order.compactMap { map[$0] }
+        return deduplicated(order.compactMap { map[$0] })
+    }
+
+    /// Collapses the same Magic Key pass when one capture used Disney's real
+    /// visual ID (product type slug, e.g. `imagine-key-pass`) and another used
+    /// the visible-text placeholder `pass-<digits>` or `party-<n>-<name>`.
+    static func deduplicated(_ passes: [MagicKeyPass]) -> [MagicKeyPass] {
+        var kept: [MagicKeyPass] = []
+        for pass in passes {
+            if let index = kept.firstIndex(where: { representsSamePass($0, pass) }) {
+                kept[index] = combine(kept[index], pass)
+            } else {
+                kept.append(pass)
+            }
+        }
+        return kept
+    }
+
+    static func isSyntheticVisualId(_ visualId: String) -> Bool {
+        visualId.range(of: #"^pass-\d{4,}$"#, options: .regularExpression) != nil
+            || visualId.range(of: #"^party-\d+-"#, options: .regularExpression) != nil
+    }
+
+    private static func representsSamePass(_ lhs: MagicKeyPass, _ rhs: MagicKeyPass) -> Bool {
+        if lhs.visualId == rhs.visualId { return true }
+        let leftSynthetic = isSyntheticVisualId(lhs.visualId)
+        let rightSynthetic = isSyntheticVisualId(rhs.visualId)
+        // Two real Disney IDs are different passes even if the guest name matches.
+        guard leftSynthetic || rightSynthetic else { return false }
+
+        if leftSynthetic != rightSynthetic {
+            let synthetic = leftSynthetic ? lhs : rhs
+            let real = leftSynthetic ? rhs : lhs
+            if let suffix = visibleSuffix(synthetic.visualId), real.visualId.hasSuffix(suffix) {
+                return namesCompatible(lhs.displayName, rhs.displayName)
+            }
+        }
+        return namesMatch(lhs.displayName, rhs.displayName) && passTypesCompatible(lhs.passType, rhs.passType)
+    }
+
+    private static func visibleSuffix(_ visualId: String) -> String? {
+        guard visualId.hasPrefix("pass-") else { return nil }
+        let suffix = String(visualId.dropFirst(5))
+        return suffix.count >= 4 && suffix.allSatisfy(\.isNumber) ? suffix : nil
+    }
+
+    private static func namesMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let left = normalizedName(lhs)
+        let right = normalizedName(rhs)
+        guard !left.isEmpty, !right.isEmpty, !isGenericName(left), !isGenericName(right) else { return false }
+        return left == right
+    }
+
+    private static func namesCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        let left = normalizedName(lhs)
+        let right = normalizedName(rhs)
+        if left.isEmpty || right.isEmpty || isGenericName(left) || isGenericName(right) { return true }
+        return left == right
+    }
+
+    private static func normalizedName(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isGenericName(_ name: String) -> Bool {
+        ["magic key pass", "magic key", "imagine key pass", "imagine key"].contains(name)
+    }
+
+    private static func passTypesCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        let left = normalizedPassType(lhs)
+        let right = normalizedPassType(rhs)
+        if left.isEmpty || right.isEmpty { return true }
+        return left == right
+    }
+
+    static func normalizedPassType(_ value: String) -> String {
+        value.lowercased()
+            .replacingOccurrences(of: "-", with: " ")
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func combine(_ existing: MagicKeyPass, _ incoming: MagicKeyPass) -> MagicKeyPass {
+        let existingSynthetic = isSyntheticVisualId(existing.visualId)
+        let incomingSynthetic = isSyntheticVisualId(incoming.visualId)
+        var preferred = existing
+        var other = incoming
+        if existingSynthetic && !incomingSynthetic {
+            preferred = incoming
+            other = existing
+        }
+        if preferred.sku.isEmpty { preferred.sku = other.sku }
+        if preferred.displayName.isEmpty || isGenericName(normalizedName(preferred.displayName)) {
+            if !other.displayName.isEmpty { preferred.displayName = other.displayName }
+        }
+        preferred.passType = preferredPassType(preferred.passType, other.passType)
+        preferred.isSelected = existing.isSelected || incoming.isSelected
+        return preferred
+    }
+
+    private static func preferredPassType(_ lhs: String, _ rhs: String) -> String {
+        if lhs.isEmpty { return rhs }
+        if rhs.isEmpty { return lhs }
+        let leftSlug = lhs.contains("-") && lhs == lhs.lowercased()
+        let rightSlug = rhs.contains("-") && rhs == rhs.lowercased()
+        if leftSlug && !rightSlug { return rhs }
+        return lhs
     }
 
     static func cookieIndicatesSignedIn(_ cookies: [(name: String, domain: String, value: String)]) -> Bool {

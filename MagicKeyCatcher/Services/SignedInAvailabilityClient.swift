@@ -13,7 +13,11 @@ final class SignedInAvailabilityClient {
         do {
             return try await postV3(passes: passes, startDate: startDate, endDate: endDate)
         } catch {
-            return try await getV2(passes: passes, startDate: startDate, endDate: endDate)
+            do {
+                return try await getV2(passes: passes, startDate: startDate, endDate: endDate)
+            } catch {
+                throw AvailabilityCheckError.wrap(error, endpoint: "availability v2")
+            }
         }
     }
 
@@ -27,11 +31,11 @@ final class SignedInAvailabilityClient {
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate))
-        if let token = try? await clientToken() {
+        if let token = await authorizationToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response: response, data: data)
+        let (data, response) = try await data(for: request, endpoint: "availability v3")
+        try Self.validate(response: response, data: data, endpoint: "availability v3")
         return try AvailabilityParser.parse(data: data)
     }
 
@@ -42,12 +46,39 @@ final class SignedInAvailabilityClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        if let token = try? await clientToken() {
+        if let token = await authorizationToken() {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response: response, data: data)
+        let (data, response) = try await data(for: request, endpoint: "availability v2")
+        try Self.validate(response: response, data: data, endpoint: "availability v2")
         return try AvailabilityParser.parse(data: data)
+    }
+
+    private func data(for request: URLRequest, endpoint: String) async throws -> (Data, URLResponse) {
+        do {
+            return try await session.data(for: request)
+        } catch {
+            throw AvailabilityCheckError.wrap(error, endpoint: endpoint)
+        }
+    }
+
+    private func authorizationToken() async -> String? {
+        if let cookieToken = Self.sessionCookieToken() {
+            return cookieToken
+        }
+        return try? await clientToken()
+    }
+
+    /// Reads the signed-in Disney cookie copied from WKWebView. Never log this value.
+    static func sessionCookieToken() -> String? {
+        let names = ["pep_oauth_token", "AUTH_TOKEN", "access_token"]
+        let cookies = HTTPCookieStorage.shared.cookies ?? []
+        for name in names {
+            if let cookie = cookies.first(where: { $0.name == name && $0.domain.contains("disney") && !$0.value.isEmpty }) {
+                return cookie.value
+            }
+        }
+        return nil
     }
 
     private func clientToken() async throws -> String {
@@ -55,24 +86,37 @@ final class SignedInAvailabilityClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, _) = try await session.data(for: request)
+        let (data, response) = try await data(for: request, endpoint: "client token")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 || status == 403 {
+            throw AvailabilityCheckError.authenticationRequired(endpoint: "client token", status: status)
+        }
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let token = json?["access_token"] as? String, !token.isEmpty else {
-            throw URLError(.userAuthenticationRequired)
+            throw AvailabilityCheckError(
+                message: "Verified Pass Availability could not get a Disney client token (HTTP \(status) from get-client-token).",
+                authenticationFailure: status == 401 || status == 403 || status == 0
+            )
         }
         return token
     }
 
-    private static func validate(response: URLResponse, data: Data) throws {
+    private static func validate(response: URLResponse, data: Data, endpoint: String) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 {
-            throw URLError(.userAuthenticationRequired)
+            throw AvailabilityCheckError.authenticationRequired(endpoint: endpoint, status: status)
         }
         guard (200..<300).contains(status) else {
-            throw URLError(.badServerResponse)
+            throw AvailabilityCheckError(
+                message: "Verified Pass Availability failed: HTTP \(status) from \(endpoint).",
+                authenticationFailure: false
+            )
         }
         if let text = String(data: data, encoding: .utf8), text.contains("<HTML") {
-            throw URLError(.cannotParseResponse)
+            throw AvailabilityCheckError(
+                message: "Verified Pass Availability failed: \(endpoint) returned a login page instead of availability (HTTP \(status)).",
+                authenticationFailure: true
+            )
         }
     }
 
@@ -110,5 +154,49 @@ final class CompanionWatcherClient {
         } catch {
             return error.localizedDescription
         }
+    }
+}
+
+struct AvailabilityCheckError: LocalizedError, Equatable {
+    var message: String
+    var authenticationFailure: Bool
+
+    var errorDescription: String? { message }
+
+    static func authenticationRequired(endpoint: String, status: Int) -> AvailabilityCheckError {
+        AvailabilityCheckError(
+            message: "Verified Pass Availability failed: HTTP \(status) from \(endpoint) (authentication required, NSURLError -1013). The Disney availability API rejected the request even though the party page was not showing a login form.",
+            authenticationFailure: true
+        )
+    }
+
+    static func wrap(_ error: Error, endpoint: String) -> Error {
+        if let known = error as? AvailabilityCheckError { return known }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == URLError.userAuthenticationRequired.rawValue {
+            return authenticationRequired(endpoint: endpoint, status: 401)
+        }
+        if let urlError = error as? URLError, urlError.code == .userAuthenticationRequired {
+            return authenticationRequired(endpoint: endpoint, status: 401)
+        }
+        return AvailabilityCheckError(
+            message: "Verified Pass Availability failed on \(endpoint): \(error.localizedDescription)",
+            authenticationFailure: false
+        )
+    }
+
+    static func describe(_ error: Error) -> String {
+        if let known = error as? AvailabilityCheckError { return known.message }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == URLError.userAuthenticationRequired.rawValue {
+            return authenticationRequired(endpoint: "signed-in availability", status: 401).message
+        }
+        return error.localizedDescription
+    }
+
+    static func isAuthenticationFailure(_ error: Error) -> Bool {
+        if let known = error as? AvailabilityCheckError { return known.authenticationFailure }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == URLError.userAuthenticationRequired.rawValue
     }
 }
