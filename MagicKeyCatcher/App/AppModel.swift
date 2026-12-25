@@ -414,6 +414,8 @@ final class AppModel: ObservableObject {
         await refresh(reason: reason, force: true)
         if session.liveWebViews {
             startForegroundPolling()
+        } else {
+            nextPollAt = Date().addingTimeInterval(TimeInterval(settings.refreshInterval.rawValue))
         }
     }
 

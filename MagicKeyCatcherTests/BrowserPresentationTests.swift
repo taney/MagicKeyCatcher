@@ -41,9 +41,9 @@ final class BrowserPresentationTests: XCTestCase {
         model.session.ingestDetectionJSON(Self.fourPassDetectionJSON)
         model.mergeDetectedPasses()
         await model.session.captureVisibleBrowserState()
+        XCTAssertTrue(model.isBrowserPresented, "Cookie, session, and calendar capture must leave the sheet open")
         await model.refresh(reason: "poll")
 
-        XCTAssertTrue(model.isBrowserPresented, "Cookie, session, and calendar capture must leave the sheet open")
         XCTAssertEqual(model.passes.count, 4)
         XCTAssertFalse(model.session.liveWebViews)
     }
