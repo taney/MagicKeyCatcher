@@ -1,0 +1,293 @@
+name: Build iOS IPA (macOS fallback)
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Prefer macos-26. macos-latest currently maps to the same macOS 26 image.
+    # macos-15 cannot run Xcode 27.1, which requires macOS 26.6 or later.
+    runs-on: macos-26
+    timeout-minutes: 180
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      build: ${{ steps.package.outputs.build }}
+      unsigned_ipa: ${{ steps.package.outputs.unsigned_ipa }}
+      runner_name: ${{ steps.report.outputs.runner_name }}
+      xcode_source: ${{ steps.xcode.outputs.xcode_source }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Report runner
+        id: report
+        run: |
+          set -euo pipefail
+          echo "runner_name=${RUNNER_NAME:-unknown}" >> "${GITHUB_OUTPUT}"
+          echo "runner_os=${RUNNER_OS:-unknown}" >> "${GITHUB_OUTPUT}"
+          echo "runner_arch=${RUNNER_ARCH:-unknown}" >> "${GITHUB_OUTPUT}"
+          sw_vers
+          uname -a
+          echo "ImageOS=${ImageOS:-}"
+          echo "ImageVersion=${ImageVersion:-}"
+          ls -d /Applications/Xcode*.app || true
+
+      - name: Select or install Xcode 27.1
+        id: xcode
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          XCODES_USERNAME: ${{ secrets.XCODES_USERNAME }}
+          XCODES_PASSWORD: ${{ secrets.XCODES_PASSWORD }}
+          XCODE_27_1_XIP_URL: ${{ secrets.XCODE_27_1_XIP_URL }}
+        run: |
+          set -euo pipefail
+
+          MACOS_VERSION="$(sw_vers -productVersion)"
+          echo "macOS ${MACOS_VERSION}"
+          case "${MACOS_VERSION}" in
+            26.*|27.*) ;;
+            *)
+              echo "Xcode 27.1 requires macOS 26.6 or later. This runner is macOS ${MACOS_VERSION}."
+              echo "macos-15 / older images cannot build with iphoneos27.1."
+              exit 1
+              ;;
+          esac
+
+          find_xcode_27_1() {
+            local candidate
+            for candidate in \
+              /Applications/Xcode_27.1.app \
+              /Applications/Xcode-27.1.app \
+              /Applications/Xcode-27.1.0.app \
+              /Applications/Xcode_27.1.0.app
+            do
+              if [ -d "${candidate}" ]; then
+                echo "${candidate}"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          XCODE_SOURCE=""
+          if XCODE_APP="$(find_xcode_27_1)"; then
+            XCODE_SOURCE="preinstalled:${XCODE_APP}"
+          else
+            echo "Xcode 27.1 is not in /Applications. Attempting install."
+            echo "Installed Xcodes:"
+            ls -d /Applications/Xcode*.app || true
+
+            # Free disk space before downloading a multi-GB Xcode archive.
+            sudo rm -rf /Applications/Xcode_26*.app /Applications/Xcode_15*.app /Applications/Xcode_16*.app || true
+            df -h
+
+            if [ -n "${XCODE_27_1_XIP_URL}" ]; then
+              echo "Downloading Xcode_27.1.xip from configured URL secret."
+              curl -L --fail --retry 3 -o "${RUNNER_TEMP}/Xcode_27.1.xip" "${XCODE_27_1_XIP_URL}"
+              xip --expand "${RUNNER_TEMP}/Xcode_27.1.xip"
+              if [ -d Xcode.app ]; then
+                sudo mv Xcode.app /Applications/Xcode_27.1.app
+              fi
+              XCODE_SOURCE="downloaded-xip"
+            else
+              USERNAME="${XCODES_USERNAME:-${APPLE_ID:-}}"
+              PASSWORD="${XCODES_PASSWORD:-${APPLE_PASSWORD:-}}"
+              if [ -z "${USERNAME}" ] || [ -z "${PASSWORD}" ]; then
+                echo "Xcode 27.1 is not installed on this macos-26 runner."
+                echo "Installing it requires Apple ID credentials that are not available."
+                echo "Set repository secrets XCODES_USERNAME/XCODES_PASSWORD or APPLE_ID/APPLE_PASSWORD,"
+                echo "or provide XCODE_27_1_XIP_URL. Refusing to fall back to an older Xcode or SDK."
+                exit 1
+              fi
+
+              brew install xcodesorg/made/xcodes aria2
+              export XCODES_USERNAME="${USERNAME}"
+              export XCODES_PASSWORD="${PASSWORD}"
+              xcodes install 27.1 --experimental-unxip
+              XCODE_SOURCE="xcodes-install"
+            fi
+          fi
+
+          if ! XCODE_APP="$(find_xcode_27_1)"; then
+            echo "Xcode 27.1 was not found after the install attempt."
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+
+          sudo xcode-select -s "${XCODE_APP}"
+          sudo xcodebuild -license accept || true
+          sudo xcodebuild -runFirstLaunch || true
+
+          xcodebuild -version
+          echo "Selected $(xcode-select -p)"
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version || true)"
+          echo "iphoneos SDK ${SDK_VERSION:-missing}"
+          if [[ "${SDK_VERSION}" != 27.1* ]]; then
+            echo "iOS 27.1 SDK missing; downloading the iOS platform."
+            xcodebuild -downloadPlatform iOS
+            SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+            echo "iphoneos SDK ${SDK_VERSION}"
+          fi
+          case "${SDK_VERSION}" in
+            27.1*) ;;
+            *)
+              echo "Expected iphoneos27.1 SDK, got ${SDK_VERSION}. Refusing to fall back."
+              exit 1
+              ;;
+          esac
+
+          XCODE_VERSION="$(xcodebuild -version | awk '/Xcode/ {print $2}')"
+          case "${XCODE_VERSION}" in
+            27.1*) ;;
+            *)
+              echo "Expected Xcode 27.1, got ${XCODE_VERSION}. Refusing to fall back."
+              exit 1
+              ;;
+          esac
+
+          echo "xcode_source=${XCODE_SOURCE}" >> "${GITHUB_OUTPUT}"
+          echo "Using ${XCODE_APP} from ${XCODE_SOURCE}"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Stamp build number
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          path = Path("project.yml")
+          text = path.read_text()
+          old = 'CURRENT_PROJECT_VERSION: "1"'
+          new = f'CURRENT_PROJECT_VERSION: "{os.environ["GITHUB_RUN_NUMBER"]}"'
+          if old not in text:
+              raise SystemExit("CURRENT_PROJECT_VERSION stamp target not found")
+          path.write_text(text.replace(old, new, 1))
+          print(new)
+          PY
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          SIM_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          if [ -z "${SIM_ID}" ]; then
+            echo "No available iPhone simulator; downloading iOS platform and retrying."
+            xcodebuild -downloadPlatform iOS
+            SIM_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          fi
+          if [ -z "${SIM_ID}" ]; then
+            echo "No available iPhone simulator"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcodebuild \
+            -project MagicKeyCatcher.xcodeproj \
+            -scheme MagicKeyCatcher \
+            -destination "id=${SIM_ID}" \
+            -derivedDataPath DerivedDataTests \
+            test
+
+      - name: Build unsigned Release app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MagicKeyCatcher.xcodeproj \
+            -scheme MagicKeyCatcher \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find DerivedData/Build/Products -name 'MagicKeyCatcher.app' -type d | head -n 1)"
+          if [ -z "${APP_PATH}" ]; then
+            echo "MagicKeyCatcher.app was not produced"
+            find DerivedData/Build/Products -maxdepth 4 -print
+            exit 1
+          fi
+          VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "${APP_PATH}/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "${APP_PATH}/Info.plist")"
+          IPA_NAME="MagicKeyCatcher-v${VERSION}-b${BUILD}-unsigned.ipa"
+          rm -rf Payload "${IPA_NAME}"
+          mkdir -p Payload
+          cp -R "${APP_PATH}" Payload/MagicKeyCatcher.app
+          zip -qry "${IPA_NAME}" Payload
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "build=${BUILD}" >> "${GITHUB_OUTPUT}"
+          echo "unsigned_ipa=${IPA_NAME}" >> "${GITHUB_OUTPUT}"
+          ls -lh "${IPA_NAME}"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MagicKeyCatcher-fallback-unsigned-ipa
+          path: MagicKeyCatcher-v*-unsigned.ipa
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download unsigned IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: MagicKeyCatcher-fallback-unsigned-ipa
+
+      - name: Write release notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          UNSIGNED_IPA: ${{ needs.build.outputs.unsigned_ipa }}
+          RUNNER_NAME: ${{ needs.build.outputs.runner_name }}
+          XCODE_SOURCE: ${{ needs.build.outputs.xcode_source }}
+        run: |
+          set -euo pipefail
+          {
+            echo "MagicKeyCatcher ${VERSION} build ${BUILD} fallback test build"
+            echo
+            echo "- Version: \`${VERSION}\`"
+            echo "- Build: \`${BUILD}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Runner: \`${RUNNER_NAME}\`"
+            echo "- Xcode source: \`${XCODE_SOURCE}\`"
+            echo "- Unsigned IPA: \`${UNSIGNED_IPA}\`"
+            echo
+            echo "Built on a standard GitHub-hosted macOS runner with Xcode 27.1 / iphoneos27.1."
+            echo
+            echo "Download the \`.ipa\` asset directly. No zip wrapper is attached."
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}-b${{ needs.build.outputs.build }}-test
+          name: MagicKeyCatcher v${{ needs.build.outputs.version }} (build ${{ needs.build.outputs.build }} test)
+          body_path: release-notes.md
+          files: |
+            MagicKeyCatcher-v*-unsigned.ipa
+          fail_on_unmatched_files: true
+          prerelease: true
+          make_latest: false
+          target_commitish: ${{ github.sha }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
