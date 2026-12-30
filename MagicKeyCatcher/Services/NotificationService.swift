@@ -8,7 +8,7 @@ final class NotificationService {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    func notifyVerifiedAvailability(date: String, park: ParkPreference, passCount: Int) async {
+    func notifyVerifiedAvailability(date: String, park: ParkPreference, passCount: Int) async throws {
         let content = UNMutableNotificationContent()
         content.title = "Verified Magic Key availability"
         content.body = "\(ParkCalendar.displayString(for: date)) is open for all \(passCount) selected pass\(passCount == 1 ? "" : "es") · \(park.displayName)."
@@ -19,10 +19,6 @@ final class NotificationService {
             content: content,
             trigger: nil
         )
-        do {
-            try await UNUserNotificationCenter.current().add(request)
-        } catch {
-            throw error
-        }
+        try await UNUserNotificationCenter.current().add(request)
     }
 }
