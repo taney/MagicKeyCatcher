@@ -69,8 +69,12 @@ final class AppModel: ObservableObject {
     let activityLog: ActivityLog
     private let store: PersistenceStore
     private var pollTask: Task<Void, Never>?
+    private var pollLoopID = UUID()
     private var lastPollStartedAt: Date?
     private var started = false
+    private var checkGeneration = 0
+    private var pendingCalendarReload = false
+    @Published private var availabilityAuthRejected = false
     private var cancellables = Set<AnyCancellable>()
 
     init(store: PersistenceStore = .shared, liveSession: Bool = true, activityLog: ActivityLog? = nil) {
@@ -87,6 +91,12 @@ final class AppModel: ObservableObject {
         }
         if self.watchlist.count != loadedWatchlist.count {
             store.saveWatchlist(self.watchlist)
+        }
+        restoreLastCheck()
+        if let cached = store.loadCalendarCache(productType: calendarProductType) {
+            calendarDays = cached
+            calendarCacheKey = calendarProductType
+            publicPreview = AvailabilityIntersection.publicPreview(days: cached, preference: settings.defaultParkPreference)
         }
         session.$detectedPasses
             .dropFirst()
@@ -156,13 +166,13 @@ final class AppModel: ObservableObject {
     }
 
     var selectedPasses: [MagicKeyPass] {
-        let selected = passes.filter(\.isSelected)
-        return selected.isEmpty ? passes : selected
+        passes.filter(\.isSelected)
     }
 
-    /// One session flag for Passes, Watch, Calendar, and the poller.
-    /// A stored Magic Key party counts as an active session unless Disney's login page is confirmed.
+    /// Cookie/party presence. A 401 from the availability API is tracked separately
+    /// so the UI does not keep saying Session active after Disney rejected the check.
     var hasActiveDisneySession: Bool {
+        if availabilityAuthRejected { return false }
         if session.loginRequired && passes.isEmpty && session.detectedPasses.isEmpty {
             return false
         }
@@ -174,11 +184,16 @@ final class AppModel: ObservableObject {
     }
 
     var needsPassSync: Bool {
-        hasActiveDisneySession && selectedPasses.isEmpty
+        hasActiveDisneySession && passes.isEmpty
+    }
+
+    var needsPassSelection: Bool {
+        hasActiveDisneySession && !passes.isEmpty && selectedPasses.isEmpty
     }
 
     var sessionActiveLabel: String {
-        hasActiveDisneySession ? "Session active" : "Sign In"
+        if availabilityAuthRejected { return "Session expired" }
+        return hasActiveDisneySession ? "Session active" : "Sign In"
     }
 
     func monitorLine(now: Date = Date()) -> String {
@@ -222,6 +237,7 @@ final class AppModel: ObservableObject {
         await session.captureVisibleBrowserState()
         mergeDetectedPasses()
         dismissBrowserFromUser()
+        await refresh(reason: "browser-dismissed")
     }
 
     func useDetectedPasses() {
@@ -253,6 +269,7 @@ final class AppModel: ObservableObject {
             Task { await refresh(reason: "foreground") }
         case .background:
             pollTask?.cancel()
+            pollTask = nil
             BackgroundRefresh.schedule()
         default:
             break
@@ -279,14 +296,30 @@ final class AppModel: ObservableObject {
     func loadCalendar(force: Bool = false) async {
         let key = calendarProductType
         if !force, calendarCacheKey == key, !calendarDays.isEmpty { return }
-        guard !isLoadingCalendar else { return }
+        if isLoadingCalendar {
+            pendingCalendarReload = true
+            return
+        }
         isLoadingCalendar = true
         calendarError = nil
-        defer { isLoadingCalendar = false }
+        if calendarDays.isEmpty, let cached = store.loadCalendarCache(productType: key) {
+            calendarDays = cached
+            calendarCacheKey = key
+        }
+        defer {
+            isLoadingCalendar = false
+            if pendingCalendarReload {
+                pendingCalendarReload = false
+                Task { await loadCalendar(force: true) }
+            }
+        }
         do {
-            let days = try await PublicCalendarClient.shared.fetch(productType: key, months: 6)
+            let days = try await AsyncTimeout.run(seconds: CheckTimeouts.calendarFetch, label: "Public calendar") {
+                try await PublicCalendarClient.shared.fetch(productType: key, months: 6, force: force)
+            }
             calendarDays = days
             calendarCacheKey = key
+            store.saveCalendarCache(productType: key, days: days)
             publicPreview = AvailabilityIntersection.publicPreview(days: days, preference: settings.defaultParkPreference)
             activityLog.record("Calendar loaded \(days.count) days for \(key)", verbose: true)
         } catch {
@@ -298,13 +331,16 @@ final class AppModel: ObservableObject {
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
         mutate(&settings)
         store.saveSettings(settings)
-        startForegroundPolling()
+        restartForegroundPolling()
     }
 
     func persistPasses() {
         store.savePasses(passes)
-        var ids = selectedPasses.map(\.visualId)
-        settings.selectedVisualIds = ids
+        guard !passes.isEmpty else {
+            store.saveSettings(settings)
+            return
+        }
+        settings.selectedVisualIds = selectedPasses.map(\.visualId)
         settings.selectAllPasses = passes.allSatisfy(\.isSelected)
         store.saveSettings(settings)
     }
@@ -327,7 +363,11 @@ final class AppModel: ObservableObject {
                 merged.append(existing)
             } else {
                 var copy = pass
-                copy.isSelected = settings.selectAllPasses || settings.selectedVisualIds.contains(pass.visualId) || settings.selectedVisualIds.isEmpty
+                copy.isSelected = SessionSelection.restoredSelection(
+                    visualId: pass.visualId,
+                    selectAllPasses: settings.selectAllPasses,
+                    selectedVisualIds: settings.selectedVisualIds
+                )
                 merged.append(copy)
             }
         }
@@ -341,6 +381,7 @@ final class AppModel: ObservableObject {
         guard let index = passes.firstIndex(where: { $0.visualId == visualId }) else { return }
         passes[index].isSelected = isSelected
         persistPasses()
+        invalidateResultsForSelectionChange()
     }
 
     func selectAllPasses(_ selected: Bool) {
@@ -349,6 +390,23 @@ final class AppModel: ObservableObject {
         }
         settings.selectAllPasses = selected
         persistPasses()
+        invalidateResultsForSelectionChange()
+    }
+
+    private func invalidateResultsForSelectionChange() {
+        checkGeneration += 1
+        snapshot = nil
+        lastCheckOutcome = .notChecked
+        lastCheckDetail = nil
+        pollDetail = selectedPasses.isEmpty ? "No passes selected" : "Pass selection changed · check again"
+        statusMessage = selectedPasses.isEmpty
+            ? "Select at least one Magic Key pass to verify availability."
+            : "Pass selection changed. Check again to verify the current party."
+        for index in watchlist.indices {
+            watchlist[index].lastResultStale = watchlist[index].lastCheckedAt != nil
+        }
+        store.saveWatchlist(watchlist)
+        persistLastCheck()
     }
 
     func watchToday() {
@@ -394,6 +452,10 @@ final class AppModel: ObservableObject {
         if let verified = snapshot?.resultsByDate.values.first(where: { $0.date == date && $0.parkPreference == park }) {
             return verified
         }
+        if let item = watchlist.first(where: { $0.date == date && $0.parkPreference == park }),
+           let restored = item.restoredResult() {
+            return restored
+        }
         return publicPreview.first(where: { $0.date == date && $0.parkPreference == park })
     }
 
@@ -407,13 +469,13 @@ final class AppModel: ObservableObject {
             session.setBrowserVisible(false)
         }
         var waited = 0
-        while isRefreshing && waited < 300 {
+        while isRefreshing && waited < 500 {
             try? await Task.sleep(nanoseconds: 100_000_000)
             waited += 1
         }
         await refresh(reason: reason, force: true)
         if session.liveWebViews {
-            startForegroundPolling()
+            restartForegroundPolling()
         } else {
             nextPollAt = Date().addingTimeInterval(TimeInterval(settings.refreshInterval.rawValue))
         }
@@ -446,14 +508,38 @@ final class AppModel: ObservableObject {
         }
         lastPollStartedAt = Date()
         isRefreshing = true
-        defer { isRefreshing = false }
+        let generation = checkGeneration
+        defer {
+            if generation == checkGeneration {
+                isRefreshing = false
+            }
+        }
 
         pruneWatchlist()
         activityLog.record("Poll start · reason \(reason) · dates \(watchlist.count)")
+        do {
+            try await AsyncTimeout.run(seconds: CheckTimeouts.wholeCheck, label: "Availability check") {
+                await self.performRefresh(reason: reason, generation: generation)
+                return true
+            }
+        } catch {
+            guard generation == checkGeneration else {
+                activityLog.record("Discarded stale check after session or selection change")
+                return
+            }
+            await markCheckFailed(error, reason: reason)
+        }
+    }
+
+    private func performRefresh(reason: String, generation: Int) async {
         await session.refreshPartyDetection()
+        guard generation == checkGeneration else {
+            activityLog.record("Discarded stale check after session or selection change")
+            return
+        }
         mergeDetectedPasses()
         activityLog.record(
-            "Session \(hasActiveDisneySession ? "active" : "signed out") · loginPage \(session.loginRequired) · passes \(selectedPasses.count) · \(selectedPasses.map(\.passType).filter { !$0.isEmpty }.joined(separator: ", "))",
+            "Session \(sessionActiveLabel) · loginPage \(session.loginRequired) · passes \(selectedPasses.count) · \(selectedPasses.map(\.passType).filter { !$0.isEmpty }.joined(separator: ", "))",
             verbose: true
         )
 
@@ -461,8 +547,10 @@ final class AppModel: ObservableObject {
         let end = ParkCalendar.todayString(now: ParkCalendar.addingMonths(4))
         var publicDays: [DayAvailability] = []
         if session.liveWebViews && (settings.allowPublicCalendarPreview || needsSignIn) {
-            publicDays = (try? await PublicCalendarClient.shared.fetch(productType: settings.publicCalendarProductType)) ?? []
+            publicDays = (try? await PublicCalendarClient.shared.fetch(productType: calendarProductType)) ?? []
             publicPreview = AvailabilityIntersection.publicPreview(days: publicDays, preference: settings.defaultParkPreference)
+        } else if !calendarDays.isEmpty {
+            publicDays = calendarDays
         }
 
         if needsSignIn {
@@ -477,12 +565,12 @@ final class AppModel: ObservableObject {
             pollDetail = "Public Calendar Fallback · Disney login required"
             recordOutcome(.signedOut, detail: "Disney sign-in required · showing public calendar (unverified)")
             activityLog.record("Check mode Public Calendar Fallback · Disney login required")
-            await applyWatchlistResults(verified: false)
+            await applyWatchlistResults(verified: false, staleVerified: true)
             finishPoll(reason: reason)
             return
         }
 
-        if selectedPasses.isEmpty {
+        if passes.isEmpty {
             snapshot = AvailabilitySnapshot(
                 fetchedAt: Date(),
                 source: .publicCalendarUnverified,
@@ -494,24 +582,51 @@ final class AppModel: ObservableObject {
             pollDetail = "Public Calendar Fallback · no passes synced"
             recordOutcome(.noPasses, detail: "Signed in, but no passes synced · public calendar unverified")
             activityLog.record("Check mode Public Calendar Fallback · signed in but no passes synced")
-            await applyWatchlistResults(verified: false)
+            await applyWatchlistResults(verified: false, staleVerified: true)
+            finishPoll(reason: reason)
+            return
+        }
+
+        if selectedPasses.isEmpty {
+            snapshot = nil
+            statusMessage = "Select at least one Magic Key pass to verify availability."
+            pollDetail = "No passes selected"
+            recordOutcome(.noPasses, detail: "No passes selected · availability was not checked")
+            activityLog.record("Check skipped · no passes selected")
+            await applyWatchlistResults(verified: false, staleVerified: true)
             finishPoll(reason: reason)
             return
         }
 
         do {
-            activityLog.record("Check mode Verified Pass Availability · \(selectedPasses.count) passes")
+            let party = selectedPasses
+            activityLog.record("Check mode Verified Pass Availability · \(party.count) passes")
             let calendars = try await session.fetchSignedInAvailability(
-                passes: selectedPasses,
+                passes: party,
                 startDate: start,
                 endDate: end
             )
+            guard generation == checkGeneration else {
+                activityLog.record("Discarded stale check after session or selection change")
+                return
+            }
+            guard !party.isEmpty else {
+                throw AvailabilityCheckError(message: "An empty party cannot be verified.", authenticationFailure: false)
+            }
+            if session.liveWebViews || session.availabilityFetchOverride != nil {
+                guard PartyAvailability.coversSelection(calendars, selectedVisualIds: party.map(\.visualId)) else {
+                    throw AvailabilityCheckError(
+                        message: "Verified Pass Availability returned no party calendar for the selected passes.",
+                        authenticationFailure: false
+                    )
+                }
+            }
             var resultsByDate: [String: DateAvailabilityResult] = [:]
             let preferences = Set(watchlist.map(\.parkPreference) + [settings.defaultParkPreference])
             for preference in preferences {
                 let results = AvailabilityIntersection.intersect(
                     calendars: calendars,
-                    selectedVisualIds: selectedPasses.map(\.visualId),
+                    selectedVisualIds: party.map(\.visualId),
                     preference: preference,
                     publicDays: publicDays
                 )
@@ -523,6 +638,7 @@ final class AppModel: ObservableObject {
                 }
             }
 
+            availabilityAuthRejected = false
             snapshot = AvailabilitySnapshot(
                 fetchedAt: Date(),
                 source: .verifiedSignedIn,
@@ -530,34 +646,49 @@ final class AppModel: ObservableObject {
                 resultsByDate: resultsByDate,
                 errorMessage: nil
             )
-            statusMessage = "Verified against \(selectedPasses.count) signed-in pass\(selectedPasses.count == 1 ? "" : "es")."
-            pollDetail = "Verified (\(selectedPasses.count) passes)"
-            recordOutcome(.verified, detail: "Verified against \(selectedPasses.count) signed-in pass\(selectedPasses.count == 1 ? "" : "es")")
-            await applyWatchlistResults(verified: true)
+            statusMessage = "Verified against \(party.count) signed-in pass\(party.count == 1 ? "" : "es")."
+            pollDetail = "Verified (\(party.count) passes)"
+            recordOutcome(.verified, detail: "Verified against \(party.count) signed-in pass\(party.count == 1 ? "" : "es")")
+            logAvailabilityDiagnostic(date: watchlist.first?.date ?? start)
+            await applyWatchlistResults(verified: true, staleVerified: false)
             logWatchlistResults(verified: true)
             finishPoll(reason: reason)
         } catch {
-            snapshot = AvailabilitySnapshot(
-                fetchedAt: Date(),
-                source: .publicCalendarUnverified,
-                signedIn: hasActiveDisneySession,
-                resultsByDate: [:],
-                errorMessage: AvailabilityCheckError.describe(error)
-            )
-            statusMessage = hasActiveDisneySession
-                ? "Signed-in availability check failed. Public calendar remains unverified."
-                : "Sign In Required for Verified Pass Availability"
-            let failure = AvailabilityCheckError.describe(error)
-            pollDetail = "Public Calendar Fallback · \(failure)"
-            activityLog.record("Check mode Public Calendar Fallback · \(failure)")
-            if AvailabilityCheckError.isAuthenticationFailure(error) {
-                activityLog.record("Verified availability was rejected (authentication required). The party page can still look signed in while loginPage is false; Disney did not accept the availability request.")
+            guard generation == checkGeneration else {
+                activityLog.record("Discarded stale check after session or selection change")
+                return
             }
-            recordOutcome(.failed, detail: failure)
-            await applyWatchlistResults(verified: false)
-            logWatchlistResults(verified: false)
-            finishPoll(reason: reason)
+            await markCheckFailed(error, reason: reason)
         }
+    }
+
+    private func markCheckFailed(_ error: Error, reason: String) async {
+        let failure = AvailabilityCheckError.describe(error)
+        if AvailabilityCheckError.isAuthenticationFailure(error) {
+            availabilityAuthRejected = true
+        }
+        snapshot = AvailabilitySnapshot(
+            fetchedAt: Date(),
+            source: snapshot?.source ?? .publicCalendarUnverified,
+            signedIn: hasActiveDisneySession,
+            resultsByDate: staleResultsFromWatchlist(),
+            errorMessage: failure
+        )
+        statusMessage = availabilityAuthRejected
+            ? "Disney rejected the signed-in availability request. Sign in again to verify."
+            : (hasActiveDisneySession
+                ? "Signed-in availability check failed. Last verified result stays marked stale."
+                : "Sign In Required for Verified Pass Availability")
+        pollDetail = "Public Calendar Fallback · \(failure)"
+        activityLog.record("Check mode Public Calendar Fallback · \(failure)")
+        if AvailabilityCheckError.isAuthenticationFailure(error) {
+            activityLog.record("Verified availability was rejected (authentication required). The party page can still look signed in while loginPage is false; Disney did not accept the availability request.")
+        }
+        logAvailabilityDiagnostic(date: watchlist.first?.date)
+        recordOutcome(.failed, detail: failure)
+        await applyWatchlistResults(verified: false, staleVerified: true)
+        logWatchlistResults(verified: false)
+        finishPoll(reason: reason)
     }
 
     private func recordOutcome(_ outcome: CheckOutcome, detail: String) {
@@ -579,6 +710,10 @@ final class AppModel: ObservableObject {
         isClearingSession = true
         defer { isClearingSession = false }
         activityLog.record("Clear Cookies & Reset Session requested")
+        checkGeneration += 1
+        isRefreshing = false
+        availabilityAuthRejected = false
+        persistPasses()
         if isBrowserPresented {
             dismissBrowserFromUser()
             bookingDate = nil
@@ -586,18 +721,21 @@ final class AppModel: ObservableObject {
         await session.clearWebsiteDataAndReset()
         passes = []
         store.savePasses(passes)
-        settings.selectedVisualIds = []
-        settings.selectAllPasses = true
-        store.saveSettings(settings)
         snapshot = nil
         detectPassesMessage = nil
         watchTodayMessage = nil
         lastCheckOutcome = .notChecked
         lastCheckDetail = nil
+        lastCheckAt = nil
+        store.clearLastCheck()
         statusMessage = "Disney session cleared. Sign in to verify pass availability."
         pollDetail = "Session cleared · sign in required"
         sessionResetMessage = "Cookies and session cleared. Sign in to Disney again."
-        activityLog.record("Disney cookies, website data, synced passes, and last error cleared")
+        for index in watchlist.indices {
+            watchlist[index].lastResultStale = watchlist[index].lastCheckedAt != nil
+        }
+        store.saveWatchlist(watchlist)
+        activityLog.record("Disney cookies, website data, and synced passes cleared · pass selection kept for the next sign-in")
         if openSignIn {
             presentBrowser()
         }
@@ -615,7 +753,59 @@ final class AppModel: ObservableObject {
 
     private func finishPoll(reason: String) {
         lastCheckAt = Date()
+        persistLastCheck()
         activityLog.record("Poll end · reason \(reason) · \(pollDetail)")
+    }
+
+    private func persistLastCheck() {
+        store.saveLastCheck(
+            LastCheckRecord(
+                checkedAt: lastCheckAt,
+                outcome: lastCheckOutcome.rawValue,
+                detail: lastCheckDetail,
+                statusMessage: statusMessage,
+                pollDetail: pollDetail,
+                snapshot: snapshot
+            )
+        )
+    }
+
+    private func restoreLastCheck() {
+        guard let record = store.loadLastCheck() else { return }
+        lastCheckAt = record.checkedAt
+        lastCheckOutcome = CheckOutcome(rawValue: record.outcome) ?? .notChecked
+        lastCheckDetail = record.detail
+        if !record.statusMessage.isEmpty {
+            statusMessage = record.statusMessage
+        }
+        if !record.pollDetail.isEmpty {
+            pollDetail = record.pollDetail
+        }
+        snapshot = record.snapshot
+        if lastCheckFailedAuthentication {
+            availabilityAuthRejected = true
+        }
+    }
+
+    private func staleResultsFromWatchlist() -> [String: DateAvailabilityResult] {
+        var results: [String: DateAvailabilityResult] = [:]
+        for item in watchlist {
+            guard var restored = item.restoredResult() else { continue }
+            restored.isStale = true
+            results["\(item.date)|\(item.parkPreference.rawValue)"] = restored
+            results[item.date] = restored
+        }
+        return results
+    }
+
+    private func logAvailabilityDiagnostic(date: String?) {
+        let diagnostic = session.lastAvailabilityDiagnostic
+            ?? SignedInAvailabilityClient.shared.lastDiagnostic
+            ?? AvailabilityDiagnostic(endpoint: "availability", status: 0, tokenSource: SignedInAvailabilityClient.shared.lastTokenSource, date: date)
+        activityLog.record(
+            diagnostic.redactedLogLine(appVersion: AppVersion.marketing, build: AppVersion.build),
+            verbose: true
+        )
     }
 
     private func logWatchlistResults(verified: Bool) {
@@ -641,33 +831,53 @@ final class AppModel: ObservableObject {
         companionStatus = await CompanionWatcherClient().ping(baseURL: url)
     }
 
-    private func applyWatchlistResults(verified: Bool) async {
+    private func applyWatchlistResults(verified: Bool, staleVerified: Bool) async {
         let previous = watchlist
+        let partyCount = selectedPasses.count
         for index in watchlist.indices {
             let item = watchlist[index]
             let key = "\(item.date)|\(item.parkPreference.rawValue)"
             let result = snapshot?.resultsByDate[key] ?? snapshot?.resultsByDate[item.date]
-            watchlist[index].lastCheckedAt = Date()
-            watchlist[index].lastSource = verified ? .verifiedSignedIn : .publicCalendarUnverified
-            watchlist[index].lastVerifiedAvailable = verified && (result?.verifiedAvailable == true)
+            if verified {
+                watchlist[index].lastCheckedAt = Date()
+                watchlist[index].lastSource = .verifiedSignedIn
+                watchlist[index].lastVerifiedAvailable = result?.verifiedAvailable == true
+                watchlist[index].lastResultStale = false
+                watchlist[index].lastAvailableParks = result?.availableParks ?? []
+                watchlist[index].lastSelectedPassCount = partyCount
+            } else if staleVerified, item.lastSource == .verifiedSignedIn {
+                watchlist[index].lastResultStale = true
+            } else {
+                watchlist[index].lastCheckedAt = Date()
+                watchlist[index].lastSource = .publicCalendarUnverified
+                watchlist[index].lastVerifiedAvailable = false
+                watchlist[index].lastResultStale = false
+            }
         }
         store.saveWatchlist(watchlist)
 
-        guard verified, settings.notificationsEnabled else { return }
+        guard verified, partyCount > 0, settings.notificationsEnabled else { return }
         for item in WatchlistMatcher.newlyVerified(previous: previous, updated: watchlist) {
-            await NotificationService.shared.notifyVerifiedAvailability(
-                date: item.date,
-                park: item.parkPreference,
-                passCount: selectedPasses.count
-            )
+            do {
+                try await NotificationService.shared.notifyVerifiedAvailability(
+                    date: item.date,
+                    park: item.parkPreference,
+                    passCount: partyCount
+                )
+            } catch {
+                activityLog.record("Notification failed · \(error.localizedDescription)")
+            }
         }
     }
 
     private func startForegroundPolling() {
-        pollTask?.cancel()
+        if pollTask != nil { return }
+        let loopID = UUID()
+        pollLoopID = loopID
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                guard self.pollLoopID == loopID else { return }
                 let base = Double(self.settings.refreshInterval.rawValue)
                 let jitter = Double.random(in: 0...Double(max(self.settings.jitterSeconds, 0)))
                 let delay = base + jitter
@@ -678,6 +888,12 @@ final class AppModel: ObservableObject {
                 await self.refresh(reason: "poll")
             }
         }
+    }
+
+    func restartForegroundPolling() {
+        pollTask?.cancel()
+        pollTask = nil
+        startForegroundPolling()
     }
 }
 

@@ -19,6 +19,9 @@ struct CalendarWatchlistView: View {
         .onChange(of: monthOffset) { _, _ in
             Task { await model.loadCalendar() }
         }
+        .onChange(of: model.calendarProductType) { _, _ in
+            Task { await model.loadCalendar(force: true) }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {

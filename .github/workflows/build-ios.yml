@@ -9,6 +9,11 @@ name: Build iOS IPA
       - "v*"
   # No pull_request trigger: pushes to cursor/** already build the PR head, and a duplicate xcode-27 job per commit kept timing out unacquired in the runner queue.
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a GitHub Release with the unsigned IPA after the build succeeds"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -137,7 +142,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # Branch and main pushes only build and upload the IPA artifact.
+    # Publish only from a v* tag or an explicit workflow_dispatch request.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
     needs: build
     runs-on: ubuntu-latest
     permissions:

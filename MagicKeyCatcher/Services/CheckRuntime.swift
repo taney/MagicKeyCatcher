@@ -1,0 +1,100 @@
+import Foundation
+
+enum AsyncTimeout {
+    struct TimedOut: LocalizedError, Equatable {
+        var label: String
+        var seconds: TimeInterval
+
+        var errorDescription: String? {
+            "\(label) timed out after \(Int(seconds))s"
+        }
+    }
+
+    static func run<T>(
+        seconds: TimeInterval,
+        label: String,
+        operation: @escaping () async throws -> T
+    ) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask {
+                try await operation()
+            }
+            group.addTask {
+                let nanos = UInt64(max(seconds, 0.1) * 1_000_000_000)
+                try await Task.sleep(nanoseconds: nanos)
+                throw TimedOut(label: label, seconds: seconds)
+            }
+            guard let value = try await group.next() else {
+                throw TimedOut(label: label, seconds: seconds)
+            }
+            group.cancelAll()
+            return value
+        }
+    }
+}
+
+enum CheckTimeouts {
+    static let documentLoad: TimeInterval = 12
+    static let javaScript: TimeInterval = 20
+    static let networkRequest: TimeInterval = 20
+    static let networkResource: TimeInterval = 30
+    static let wholeCheck: TimeInterval = 45
+    static let calendarFetch: TimeInterval = 25
+}
+
+enum TokenSource: String, Equatable {
+    case sessionCookie = "session-cookie"
+    case clientToken = "client-token"
+    case override = "override"
+    case none = "none"
+}
+
+struct AvailabilityDiagnostic: Equatable {
+    var endpoint: String
+    var status: Int
+    var tokenSource: TokenSource
+    var date: String?
+
+    func redactedLogLine(appVersion: String, build: String) -> String {
+        let day = date ?? "n/a"
+        return "Availability diagnostic · endpoint \(endpoint) · HTTP \(status) · tokenSource \(tokenSource.rawValue) · app \(appVersion) (\(build)) · date \(day)"
+    }
+}
+
+struct LastCheckRecord: Codable, Equatable {
+    var checkedAt: Date?
+    var outcome: String
+    var detail: String?
+    var statusMessage: String
+    var pollDetail: String
+    var snapshot: AvailabilitySnapshot?
+}
+
+enum PartyAvailability {
+    /// Builds one calendar per selected pass from a party-level Disney response.
+    /// The signed-in availability request asks for the whole party together, so
+    /// every selected pass shares the parks Disney returned for that reservation.
+    static func calendars(from days: [DayAvailability], passes: [MagicKeyPass]) -> [PassCalendar] {
+        let map = Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0) })
+        return passes.map { pass in
+            PassCalendar(visualId: pass.visualId, sku: pass.sku, days: map)
+        }
+    }
+
+    static func coversSelection(_ calendars: [PassCalendar], selectedVisualIds: [String]) -> Bool {
+        guard !selectedVisualIds.isEmpty else { return false }
+        let ids = Set(calendars.map(\.visualId))
+        return selectedVisualIds.allSatisfy { ids.contains($0) }
+    }
+}
+
+enum SessionSelection {
+    static func restoredSelection(
+        visualId: String,
+        selectAllPasses: Bool,
+        selectedVisualIds: [String]
+    ) -> Bool {
+        if selectAllPasses { return true }
+        return selectedVisualIds.contains(visualId)
+    }
+}

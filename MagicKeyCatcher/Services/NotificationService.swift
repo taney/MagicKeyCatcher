@@ -19,6 +19,10 @@ final class NotificationService {
             content: content,
             trigger: nil
         )
-        try? await UNUserNotificationCenter.current().add(request)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+        } catch {
+            throw error
+        }
     }
 }

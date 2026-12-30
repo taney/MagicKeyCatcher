@@ -4,9 +4,20 @@ final class SignedInAvailabilityClient {
     static let shared = SignedInAvailabilityClient()
 
     private let session: URLSession
+    private(set) var lastTokenSource: TokenSource = .none
+    private(set) var lastDiagnostic: AvailabilityDiagnostic?
 
-    init(session: URLSession = .shared) {
-        self.session = session
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = CheckTimeouts.networkRequest
+            configuration.timeoutIntervalForResource = CheckTimeouts.networkResource
+            configuration.httpCookieStorage = HTTPCookieStorage.shared
+            configuration.httpShouldSetCookies = true
+            self.session = URLSession(configuration: configuration)
+        }
     }
 
     func fetch(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -48,7 +59,10 @@ final class SignedInAvailabilityClient {
         if let token = await bearer(override: bearerOverride) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v3")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        lastDiagnostic = AvailabilityDiagnostic(endpoint: "availability v3", status: status, tokenSource: lastTokenSource, date: startDate)
         try Self.validate(response: response, data: data, endpoint: "availability v3")
         return try AvailabilityParser.parse(data: data)
     }
@@ -63,7 +77,10 @@ final class SignedInAvailabilityClient {
         if let token = await bearer(override: bearerOverride) {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v2")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        lastDiagnostic = AvailabilityDiagnostic(endpoint: "availability v2", status: status, tokenSource: lastTokenSource, date: startDate)
         try Self.validate(response: response, data: data, endpoint: "availability v2")
         return try AvailabilityParser.parse(data: data)
     }
@@ -77,15 +94,21 @@ final class SignedInAvailabilityClient {
     }
 
     private func bearer(override: String?) async -> String? {
-        if let override, !override.isEmpty { return override }
+        if let override, !override.isEmpty {
+            lastTokenSource = .override
+            return override
+        }
         return await authorizationToken()
     }
 
     private func authorizationToken() async -> String? {
         if let cookieToken = Self.sessionCookieToken() {
+            lastTokenSource = .sessionCookie
             return cookieToken
         }
-        return try? await clientToken()
+        let token = try? await clientToken()
+        lastTokenSource = token == nil ? .none : .clientToken
+        return token
     }
 
     /// Disney's availability service accepts the anonymous client token issued by
@@ -113,6 +136,7 @@ final class SignedInAvailabilityClient {
         // Disney answers POST on get-client-token with HTTP 405 (Method not allowed).
         // GET returns the client token that the availability API accepts.
         request.httpMethod = "GET"
+        request.timeoutInterval = CheckTimeouts.networkRequest
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -156,7 +180,32 @@ final class SignedInAvailabilityClient {
 final class PublicCalendarClient {
     static let shared = PublicCalendarClient()
 
-    func fetch(productType: String, months: Int = 4) async throws -> [DayAvailability] {
+    private var memoryCache: [String: [DayAvailability]] = [:]
+    private let session: URLSession
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = CheckTimeouts.networkRequest
+            configuration.timeoutIntervalForResource = CheckTimeouts.networkResource
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    func cached(productType: String) -> [DayAvailability]? {
+        memoryCache[productType]
+    }
+
+    func store(_ days: [DayAvailability], productType: String) {
+        memoryCache[productType] = days
+    }
+
+    func fetch(productType: String, months: Int = 4, force: Bool = false) async throws -> [DayAvailability] {
+        if !force, let cached = memoryCache[productType], !cached.isEmpty {
+            return cached
+        }
         var components = URLComponents(string: DisneyURLs.publicCalendarBase)!
         components.queryItems = [
             URLQueryItem(name: "product-types", value: productType),
@@ -164,12 +213,15 @@ final class PublicCalendarClient {
             URLQueryItem(name: "numMonths", value: String(months))
         ]
         var request = URLRequest(url: components.url!)
+        request.timeoutInterval = CheckTimeouts.networkRequest
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(SignedInAvailabilityClient.userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
-        return try AvailabilityParser.parsePublicCalendar(data: data)
+        let days = try AvailabilityParser.parsePublicCalendar(data: data)
+        memoryCache[productType] = days
+        return days
     }
 }
 

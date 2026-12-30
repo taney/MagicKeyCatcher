@@ -18,6 +18,7 @@ struct RootView: View {
                     .allowsHitTesting(useSplit)
                     .accessibilityHidden(!useSplit)
                 HiddenSessionWebView(webView: session.sessionWebView)
+                    .id(session.webViewEpoch)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)

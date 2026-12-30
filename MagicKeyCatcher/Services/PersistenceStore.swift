@@ -7,6 +7,8 @@ final class PersistenceStore {
     private let settingsKey = "mkc.settings.v2"
     private let watchlistKey = "mkc.watchlist.v2"
     private let passesKey = "mkc.passes.v2"
+    private let lastCheckKey = "mkc.lastcheck.v2"
+    private let calendarCacheKey = "mkc.calendar.cache.v2"
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -55,4 +57,41 @@ final class PersistenceStore {
             defaults.set(data, forKey: passesKey)
         }
     }
+
+    func loadLastCheck() -> LastCheckRecord? {
+        guard let data = defaults.data(forKey: lastCheckKey) else { return nil }
+        return try? decoder.decode(LastCheckRecord.self, from: data)
+    }
+
+    func saveLastCheck(_ record: LastCheckRecord) {
+        if let data = try? encoder.encode(record) {
+            defaults.set(data, forKey: lastCheckKey)
+        }
+    }
+
+    func clearLastCheck() {
+        defaults.removeObject(forKey: lastCheckKey)
+    }
+
+    func loadCalendarCache(productType: String) -> [DayAvailability]? {
+        guard let data = defaults.data(forKey: calendarCacheKey),
+              let cache = try? decoder.decode(CalendarCacheRecord.self, from: data),
+              cache.productType == productType else {
+            return nil
+        }
+        return cache.days
+    }
+
+    func saveCalendarCache(productType: String, days: [DayAvailability]) {
+        let record = CalendarCacheRecord(productType: productType, savedAt: Date(), days: days)
+        if let data = try? encoder.encode(record) {
+            defaults.set(data, forKey: calendarCacheKey)
+        }
+    }
+}
+
+struct CalendarCacheRecord: Codable, Equatable {
+    var productType: String
+    var savedAt: Date
+    var days: [DayAvailability]
 }

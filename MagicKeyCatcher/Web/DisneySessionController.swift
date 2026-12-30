@@ -10,13 +10,19 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var syncStatus = "Waiting for Disney session"
     @Published private(set) var lastCaptureError: String?
     @Published private(set) var captureDiagnostics = "No scan yet"
+    @Published private(set) var webViewEpoch = 0
+    @Published private(set) var lastAvailabilityDiagnostic: AvailabilityDiagnostic?
 
     let liveWebViews: Bool
+    /// Test seam: return party calendars without touching WebKit or Disney.
+    var availabilityFetchOverride: (([MagicKeyPass], String, String) async throws -> [PassCalendar])?
     private var storedSessionWebView: WKWebView?
     private var storedBrowserWebView: WKWebView?
     private var sessionLoadContinuation: CheckedContinuation<Void, Never>?
     private var browserLoadContinuation: CheckedContinuation<Void, Never>?
     private var browserIsVisible = false
+    private var captureGeneration = 0
+    private var acceptsPassCapture = true
 
     var sessionWebView: WKWebView {
         if let storedSessionWebView { return storedSessionWebView }
@@ -75,18 +81,42 @@ final class DisneySessionController: NSObject, ObservableObject {
     /// Wipes Disney cookies, local storage, caches, and databases, then resets the
     /// in-memory session so the next sign-in starts fresh.
     func clearWebsiteDataAndReset() async {
+        captureGeneration += 1
+        acceptsPassCapture = false
         detectedPasses = []
         isSignedIn = false
-        loginRequired = false
+        loginRequired = true
         lastCaptureError = nil
         lastPageURL = DisneyURLs.selectParty.absoluteString
+        lastAvailabilityDiagnostic = nil
         captureDiagnostics = "Session cleared"
         syncStatus = "Sign in to sync passes"
 
-        guard liveWebViews else { return }
+        guard liveWebViews else {
+            acceptsPassCapture = true
+            return
+        }
+
+        tearDownWebViews()
 
         let dataStore = WKWebsiteDataStore.default()
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        await wipeCookies(in: dataStore)
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for cookie in cookies {
+                HTTPCookieStorage.shared.deleteCookie(cookie)
+            }
+        }
+        URLCache.shared.removeAllCachedResponses()
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+
+        recreateWebViews()
+        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        acceptsPassCapture = true
+    }
+
+    private func wipeCookies(in dataStore: WKWebsiteDataStore) async {
         let cookieStore = dataStore.httpCookieStore
         let remaining: [HTTPCookie] = await withCheckedContinuation { continuation in
             cookieStore.getAllCookies { continuation.resume(returning: $0) }
@@ -96,17 +126,31 @@ final class DisneySessionController: NSObject, ObservableObject {
                 cookieStore.delete(cookie) { continuation.resume() }
             }
         }
-        if let cookies = HTTPCookieStorage.shared.cookies {
-            for cookie in cookies {
-                HTTPCookieStorage.shared.deleteCookie(cookie)
-            }
-        }
-        URLCache.shared.removeAllCachedResponses()
+    }
 
-        sessionWebView.stopLoading()
-        browserWebView.stopLoading()
-        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
-        browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+    private func tearDownWebViews() {
+        resumeSessionLoad()
+        resumeBrowserLoad()
+        if let storedSessionWebView {
+            storedSessionWebView.stopLoading()
+            storedSessionWebView.navigationDelegate = nil
+            storedSessionWebView.uiDelegate = nil
+            storedSessionWebView.configuration.userContentController.removeScriptMessageHandler(forName: "mkcCapture")
+        }
+        if let storedBrowserWebView {
+            storedBrowserWebView.stopLoading()
+            storedBrowserWebView.navigationDelegate = nil
+            storedBrowserWebView.uiDelegate = nil
+            storedBrowserWebView.configuration.userContentController.removeScriptMessageHandler(forName: "mkcCapture")
+        }
+        storedSessionWebView = nil
+        storedBrowserWebView = nil
+    }
+
+    private func recreateWebViews() {
+        _ = sessionWebView
+        _ = browserWebView
+        webViewEpoch += 1
     }
 
     /// Test seam: mark the session signed in without a live web view.
@@ -153,25 +197,21 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
+        if let availabilityFetchOverride {
+            return try await availabilityFetchOverride(passes, startDate, endDate)
+        }
         guard liveWebViews else { return [] }
+        guard !passes.isEmpty else { return [] }
         if !browserIsVisible {
             prepareSession()
             await waitForSessionDocument()
         }
         await CookieSync.syncFromWebView()
 
-        var calendars: [PassCalendar] = []
-        for pass in passes {
-            let days = try await fetchAvailability(for: [pass], startDate: startDate, endDate: endDate)
-            calendars.append(
-                PassCalendar(
-                    visualId: pass.visualId,
-                    sku: pass.sku,
-                    days: Dictionary(uniqueKeysWithValues: days.map { ($0.date, $0) })
-                )
-            )
-        }
-        return calendars
+        // Query the whole selected party in one reservation request so a date is
+        // open only when every selected pass can book together.
+        let days = try await fetchAvailability(for: passes, startDate: startDate, endDate: endDate)
+        return PartyAvailability.calendars(from: days, passes: passes)
     }
 
     func runQuickBook(visualIds: [String], date: String) async {
@@ -190,16 +230,19 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     /// Test seam: apply a detection payload without touching sheet presentation.
     func ingestDetectionJSON(_ raw: String) {
+        acceptsPassCapture = true
         applyDetection(raw)
         updateSyncStatus()
     }
 
     func ingestAPIJSON(_ raw: String) {
+        acceptsPassCapture = true
         mergePasses(PassCaptureParser.parseAPIJSON(raw))
         updateSyncStatus()
     }
 
     func ingestPartyHTML(_ html: String) {
+        acceptsPassCapture = true
         mergePasses(PassCaptureParser.parsePartyHTML(html))
         if !detectedPasses.isEmpty {
             isSignedIn = true
@@ -218,8 +261,13 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     private func capture(from webView: WKWebView) async {
         guard liveWebViews else { return }
+        let generation = captureGeneration
         do {
-            if let raw = try await webView.evaluateJavaScript(DisneySessionScripts.detectParty) as? String {
+            let rawValue = try await AsyncTimeout.run(seconds: CheckTimeouts.javaScript, label: "Disney party scan") {
+                try await webView.evaluateJavaScript(DisneySessionScripts.detectParty)
+            }
+            guard generation == captureGeneration else { return }
+            if let raw = rawValue as? String {
                 applyDetection(raw)
             }
             var probeStatus: Int?
@@ -236,6 +284,7 @@ final class DisneySessionController: NSObject, ObservableObject {
                 let bodies = json["bodies"] as? [String] ?? []
                 bodies.forEach { mergePasses(PassCaptureParser.parseAPIJSON($0)) }
             }
+            guard generation == captureGeneration else { return }
             await CookieSync.syncFromWebView()
             let loginPage = pageLooksLikeLogin(webView.url) || (loginRequired && detectedPasses.isEmpty && pageLooksLikeLogin(webView.url))
             if loginPage && detectedPasses.isEmpty {
@@ -272,6 +321,7 @@ final class DisneySessionController: NSObject, ObservableObject {
     }
 
     private func mergePasses(_ passes: [MagicKeyPass]) {
+        guard acceptsPassCapture else { return }
         guard !passes.isEmpty else { return }
         let merged = PassCaptureParser.merge([detectedPasses, passes])
         if merged != detectedPasses {
@@ -317,13 +367,30 @@ final class DisneySessionController: NSObject, ObservableObject {
         let v2Query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
         let functionBody = DisneySessionScripts.fetchAvailability(payloadJSON: payloadJSON, v2Query: v2Query)
         let webView = browserIsVisible ? browserWebView : sessionWebView
-        let raw = try? await webView.callAsyncJavaScript(
-            "return await \(functionBody)",
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        )
-        return decodeEnvelope(raw)
+        let raw: Any?
+        do {
+            raw = try await AsyncTimeout.run(seconds: CheckTimeouts.javaScript, label: "Disney availability script") {
+                try await webView.callAsyncJavaScript(
+                    "return await \(functionBody)",
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                )
+            }
+        } catch {
+            return (0, error.localizedDescription, "timeout")
+        }
+        let envelope = decodeEnvelope(raw)
+        if let envelope {
+            let source = TokenSource(rawValue: envelope.tokenSource) ?? (envelope.authorized ? .clientToken : .none)
+            lastAvailabilityDiagnostic = AvailabilityDiagnostic(
+                endpoint: "availability \(envelope.endpoint) via Disney session",
+                status: envelope.status,
+                tokenSource: source,
+                date: startDate
+            )
+        }
+        return envelope.map { ($0.status, $0.body, $0.endpoint) }
     }
 
     private func parsedDays(_ envelope: (status: Int, body: String, endpoint: String)?) -> [DayAvailability]? {
@@ -353,7 +420,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         await CookieSync.syncFromWebView()
     }
 
-    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String, endpoint: String)? {
+    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String, endpoint: String, tokenSource: String, authorized: Bool)? {
         let text: String
         if let string = raw as? String {
             text = string
@@ -371,10 +438,13 @@ final class DisneySessionController: NSObject, ObservableObject {
         let status = (json["status"] as? Int) ?? (json["status"] as? NSNumber)?.intValue ?? 0
         let body = json["body"] as? String ?? ""
         let endpoint = json["endpoint"] as? String ?? "availability"
-        return (status, body, endpoint)
+        let tokenSource = json["tokenSource"] as? String ?? "none"
+        let authorized = (json["authorized"] as? Bool) ?? false
+        return (status, body, endpoint, tokenSource, authorized)
     }
 
     private func applyDetection(_ raw: Any?) {
+        guard acceptsPassCapture else { return }
         guard let string = raw as? String, let party = PassCaptureParser.parseDetectionJSON(string) else {
             return
         }
@@ -408,7 +478,12 @@ final class DisneySessionController: NSObject, ObservableObject {
     private func waitForSessionDocument() async {
         if sessionWebView.isLoading {
             await withCheckedContinuation { continuation in
+                resumeSessionLoad()
                 sessionLoadContinuation = continuation
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(CheckTimeouts.documentLoad * 1_000_000_000))
+                    self?.resumeSessionLoad()
+                }
             }
         }
         try? await Task.sleep(nanoseconds: 350_000_000)
@@ -417,10 +492,25 @@ final class DisneySessionController: NSObject, ObservableObject {
     private func waitForBrowserDocument() async {
         if browserWebView.isLoading {
             await withCheckedContinuation { continuation in
+                resumeBrowserLoad()
                 browserLoadContinuation = continuation
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(CheckTimeouts.documentLoad * 1_000_000_000))
+                    self?.resumeBrowserLoad()
+                }
             }
         }
         try? await Task.sleep(nanoseconds: 350_000_000)
+    }
+
+    private func resumeSessionLoad() {
+        sessionLoadContinuation?.resume()
+        sessionLoadContinuation = nil
+    }
+
+    private func resumeBrowserLoad() {
+        browserLoadContinuation?.resume()
+        browserLoadContinuation = nil
     }
 
     private static func makeWebView(handler: WKScriptMessageHandler) -> WKWebView {
@@ -444,6 +534,7 @@ final class DisneySessionController: NSObject, ObservableObject {
 extension DisneySessionController: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "mkcCapture" else { return }
+        guard acceptsPassCapture else { return }
         if let raw = message.body as? String {
             if let data = raw.data(using: .utf8),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -464,14 +555,12 @@ extension DisneySessionController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         noteNavigation(url: webView.url?.absoluteString)
         if webView === storedSessionWebView {
-            sessionLoadContinuation?.resume()
-            sessionLoadContinuation = nil
+            resumeSessionLoad()
             if !browserIsVisible {
                 Task { await capture(from: sessionWebView) }
             }
         } else {
-            browserLoadContinuation?.resume()
-            browserLoadContinuation = nil
+            resumeBrowserLoad()
             Task { await captureVisibleBrowserState() }
         }
     }
@@ -494,11 +583,9 @@ extension DisneySessionController: WKNavigationDelegate {
 
     private func resume(for webView: WKWebView) {
         if webView === storedSessionWebView {
-            sessionLoadContinuation?.resume()
-            sessionLoadContinuation = nil
+            resumeSessionLoad()
         } else {
-            browserLoadContinuation?.resume()
-            browserLoadContinuation = nil
+            resumeBrowserLoad()
         }
     }
 }

@@ -251,9 +251,18 @@ enum DisneySessionScripts {
       ];
       const collected = [];
       let lastStatus = 0;
+      const fetchWithTimeout = async (endpoint) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          return await fetch(endpoint, { credentials: 'include', headers: { 'Accept': 'application/json' }, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
       for (const endpoint of endpoints) {
         try {
-          const response = await fetch(endpoint, { credentials: 'include', headers: { 'Accept': 'application/json' } });
+          const response = await fetchWithTimeout(endpoint);
           lastStatus = response.status;
           const text = await response.text();
           if (text && (text.trim()[0] === '{' || text.trim()[0] === '[')) {
@@ -269,10 +278,19 @@ enum DisneySessionScripts {
         """
         (async function() {
           const payload = \(payloadJSON);
+          const fetchWithTimeout = async (url, options) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 15000);
+            try {
+              return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
+            } finally {
+              clearTimeout(timer);
+            }
+          };
           async function readClientToken() {
             try {
               // get-client-token answers POST with HTTP 405; GET returns the token.
-              const response = await fetch('\(DisneyURLs.clientToken)', {
+              const response = await fetchWithTimeout('\(DisneyURLs.clientToken)', {
                 method: 'GET',
                 credentials: 'include',
                 headers: { 'Accept': 'application/json' }
@@ -292,23 +310,23 @@ enum DisneySessionScripts {
             return value;
           }
           async function postV3() {
-            const response = await fetch('\(DisneyURLs.availabilityV3)', {
+            const response = await fetchWithTimeout('\(DisneyURLs.availabilityV3)', {
               method: 'POST',
               credentials: 'include',
               headers: headers({ 'Content-Type': 'application/json' }),
               body: JSON.stringify(payload)
             });
             const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v3', authorized: !!token };
+            return { status: response.status, body: body, endpoint: 'v3', authorized: !!token, tokenSource: token ? 'client-token' : 'none' };
           }
           async function getV2() {
-            const response = await fetch('\(DisneyURLs.availabilityV2)?\(v2Query)', {
+            const response = await fetchWithTimeout('\(DisneyURLs.availabilityV2)?\(v2Query)', {
               method: 'GET',
               credentials: 'include',
               headers: headers()
             });
             const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v2', authorized: !!token };
+            return { status: response.status, body: body, endpoint: 'v2', authorized: !!token, tokenSource: token ? 'client-token' : 'none' };
           }
           try {
             const v3 = await postV3();
@@ -325,7 +343,7 @@ enum DisneySessionScripts {
               const v2 = await getV2();
               return JSON.stringify(v2);
             } catch (fallbackError) {
-              return JSON.stringify({ status: 0, body: String(error), endpoint: 'error' });
+              return JSON.stringify({ status: 0, body: String(error), endpoint: 'error', authorized: !!token, tokenSource: token ? 'client-token' : 'none' });
             }
           }
         })();
@@ -349,11 +367,8 @@ enum DisneySessionScripts {
               boxes.forEach((box) => {
                 const root = box.closest('label, li, article, section, div') || box.parentElement;
                 const text = ((root && root.innerText) || '') + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
-                const match = selected.some((id) => text.indexOf(id) !== -1);
-                const looksLikePass = /magic key|pass|inspire|believe|enchant|imagine|guest/i.test(text) || selected.length === boxes.length;
-                if (selected.length === 0 || match || looksLikePass) {
-                  clickIfNeeded(box, selected.length === 0 || match || looksLikePass);
-                }
+                const match = selected.some((id) => id && text.indexOf(id) !== -1);
+                clickIfNeeded(box, match);
               });
               break;
             }

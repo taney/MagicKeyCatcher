@@ -107,6 +107,7 @@ struct DisneyBrowserSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 DisneyBrowserWebView(webView: session.browserWebView)
+                    .id(session.webViewEpoch)
                 HStack(spacing: 10) {
                     Text(session.syncStatus)
                         .font(.caption)
@@ -198,7 +199,7 @@ struct ClearSessionButton: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist is kept.")
+            Text("This signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist and pass selection are kept for when the same passes return.")
         }
     }
 }
