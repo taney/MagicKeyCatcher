@@ -15,21 +15,46 @@ enum AsyncTimeout {
         label: String,
         operation: @escaping () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask {
-                try await operation()
+        // Do not use a task group here. Callers such as AppModel and the unit
+        // tests run on the main actor; a group child that hops back to that
+        // actor deadlocks while the parent waits, which hung CI until the job
+        // timeout cancelled the run.
+        try await withCheckedThrowingContinuation { continuation in
+            let gate = TimeoutGate()
+            let work = Task {
+                do {
+                    let value = try await operation()
+                    if gate.claim() {
+                        continuation.resume(returning: value)
+                    }
+                } catch {
+                    if gate.claim() {
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
-            group.addTask {
+            Task {
                 let nanos = UInt64(max(seconds, 0.1) * 1_000_000_000)
-                try await Task.sleep(nanoseconds: nanos)
-                throw TimedOut(label: label, seconds: seconds)
+                try? await Task.sleep(nanoseconds: nanos)
+                work.cancel()
+                if gate.claim() {
+                    continuation.resume(throwing: TimedOut(label: label, seconds: seconds))
+                }
             }
-            guard let value = try await group.next() else {
-                throw TimedOut(label: label, seconds: seconds)
-            }
-            group.cancelAll()
-            return value
         }
+    }
+}
+
+private final class TimeoutGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }
 

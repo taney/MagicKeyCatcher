@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.package.outputs.version }}
       build: ${{ steps.package.outputs.build }}
