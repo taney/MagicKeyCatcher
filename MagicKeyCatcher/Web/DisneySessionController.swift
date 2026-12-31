@@ -28,9 +28,12 @@ final class DisneySessionController: NSObject, ObservableObject {
     private var browserLoadInFlight = false
     private var quickBookInFlight = false
     private var browserCaptureScheduled = false
+    private var webViewsSuspended = false
+    private var resetPlaceholderWebView: WKWebView?
 
     var sessionWebView: WKWebView {
         if let storedSessionWebView { return storedSessionWebView }
+        if webViewsSuspended { return resetPlaceholder() }
         let webView = Self.makeWebView(handler: self)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -40,11 +43,21 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     var browserWebView: WKWebView {
         if let storedBrowserWebView { return storedBrowserWebView }
+        if webViewsSuspended { return resetPlaceholder() }
         let webView = Self.makeWebView(handler: self)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         storedBrowserWebView = webView
+        return webView
+    }
+
+    private func resetPlaceholder() -> WKWebView {
+        if let resetPlaceholderWebView { return resetPlaceholderWebView }
+        let webView = WKWebView(frame: .zero)
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        resetPlaceholderWebView = webView
         return webView
     }
 
@@ -127,7 +140,13 @@ final class DisneySessionController: NSObject, ObservableObject {
             return
         }
 
+        // Drop the live web views before touching the data store. Wiping while
+        // the old views are still mounted terminates the next page about a
+        // second after it appears.
+        webViewsSuspended = true
         tearDownWebViews()
+        webViewEpoch += 1
+        await Task.yield()
 
         let dataStore = WKWebsiteDataStore.default()
         await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
@@ -139,7 +158,11 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         URLCache.shared.removeAllCachedResponses()
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        // The removal callback can return before WebContent processes exit.
+        try? await Task.sleep(nanoseconds: 250_000_000)
 
+        webViewsSuspended = false
+        resetPlaceholderWebView = nil
         recreateWebViews()
         browserAutomaticLoads = 0
         browserProcessReloads = 0
@@ -195,12 +218,12 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func reloadBrowser() {
         guard liveWebViews else { return }
-        // A user reload is allowed, but a second tap while the page is still
-        // loading must not stack another navigation.
-        if browserWebView.isLoading || browserLoadInFlight { return }
+        // Reload must recover a blank or crashed page, including when the
+        // previous load flag is stuck after a content-process termination.
         browserProcessReloads = 0
         browserLoadInFlight = true
-        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        browserWebView.stopLoading()
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     func refreshPartyDetection() async {
@@ -653,6 +676,7 @@ extension DisneySessionController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !webViewsSuspended else { return }
         if webView === storedBrowserWebView {
             browserLoadInFlight = false
             guard BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: browserProcessReloads) else {
@@ -660,10 +684,22 @@ extension DisneySessionController: WKNavigationDelegate {
                 return
             }
             browserProcessReloads += 1
-            webView.reload()
+            recoverTerminatedWebView(webView)
             return
         }
-        webView.reload()
+        if webView === storedSessionWebView {
+            recoverTerminatedWebView(webView)
+        }
+    }
+
+    private func recoverTerminatedWebView(_ webView: WKWebView) {
+        // reload() does nothing when the crashed view has no URL, which leaves
+        // the sheet blank. Load the reservation page again in that case.
+        if webView.url == nil {
+            webView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else {
+            webView.reload()
+        }
     }
 
     private func scheduleBrowserCapture() {

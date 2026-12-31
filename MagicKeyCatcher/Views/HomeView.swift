@@ -26,7 +26,7 @@ struct HomeView: View {
             .padding()
             .safeAreaPadding(.horizontal)
         }
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea())
         .refreshable {
             await model.checkNow(reason: "pull-to-refresh")
         }

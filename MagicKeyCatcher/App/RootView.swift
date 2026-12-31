@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let useSplit = proxy.size.width >= DuoLayout.twoPaneMinimumWidth
+            let useSplit = DuoLayout.usesSplitLayout(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
             ZStack {
                 FullBleedBackground()
                 compactTabs
@@ -24,6 +24,7 @@ struct RootView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: [])
         .background {
