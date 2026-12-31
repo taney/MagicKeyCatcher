@@ -37,9 +37,11 @@ enum AsyncTimeout {
             Task.detached {
                 let nanos = UInt64(max(seconds, 0.1) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanos)
-                work.cancel()
+                // Claim the timeout before cancelling the work. Cancelling first
+                // lets the work resume the caller with CancellationError.
                 if gate.claim() {
                     continuation.resume(throwing: TimedOut(label: label, seconds: seconds))
+                    work.cancel()
                 }
             }
         }
