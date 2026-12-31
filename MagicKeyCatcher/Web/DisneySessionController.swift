@@ -23,6 +23,11 @@ final class DisneySessionController: NSObject, ObservableObject {
     private var browserIsVisible = false
     private var captureGeneration = 0
     private var acceptsPassCapture = true
+    private var browserAutomaticLoads = 0
+    private var browserProcessReloads = 0
+    private var browserLoadInFlight = false
+    private var quickBookInFlight = false
+    private var browserCaptureScheduled = false
 
     var sessionWebView: WKWebView {
         if let storedSessionWebView { return storedSessionWebView }
@@ -54,13 +59,16 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func prepareSession() {
         guard liveWebViews else { return }
-        if sessionWebView.url == nil && !browserIsVisible {
+        if sessionWebView.url == nil && !sessionWebView.isLoading {
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
     }
 
     func setBrowserVisible(_ visible: Bool) {
         browserIsVisible = visible
+        if visible {
+            browserAutomaticLoads = 0
+        }
     }
 
     func noteNavigation(url: String?) {
@@ -69,12 +77,34 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
     }
 
-    /// Loads the reservation page only when the browser has no document yet.
-    /// Never used as a side effect of login, cookie, pass, or calendar capture.
+    /// Loads the reservation page only when the browser has no Disney document yet.
+    /// Never reloads a page that is already open or still loading, and never used
+    /// as a side effect of login, cookie, pass, or calendar capture.
     func ensureBrowserReady() {
         guard liveWebViews else { return }
-        if browserWebView.url == nil {
-            browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        guard BrowserNavigationPolicy.shouldStartAutomaticLoad(
+            currentURL: browserWebView.url,
+            targetURL: DisneyURLs.selectParty,
+            isLoading: browserWebView.isLoading || browserLoadInFlight,
+            attempts: browserAutomaticLoads
+        ) else { return }
+        browserAutomaticLoads += 1
+        browserLoadInFlight = true
+        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+    }
+
+    /// Waits until the visible Disney document has finished loading and the SPA
+    /// has had a moment to render. Does not navigate.
+    func waitUntilBrowserSettled() async {
+        guard liveWebViews else { return }
+        await waitForBrowserDocument()
+        for _ in 0..<12 {
+            if !browserWebView.isLoading { break }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 600_000_000)
+        if !browserWebView.isLoading {
+            browserLoadInFlight = false
         }
     }
 
@@ -111,6 +141,10 @@ final class DisneySessionController: NSObject, ObservableObject {
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
 
         recreateWebViews()
+        browserAutomaticLoads = 0
+        browserProcessReloads = 0
+        browserLoadInFlight = false
+        quickBookInFlight = false
         sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
         browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
         acceptsPassCapture = true
@@ -161,18 +195,28 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func reloadBrowser() {
         guard liveWebViews else { return }
+        // A user reload is allowed, but a second tap while the page is still
+        // loading must not stack another navigation.
+        if browserWebView.isLoading || browserLoadInFlight { return }
+        browserProcessReloads = 0
+        browserLoadInFlight = true
         browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
     }
 
     func refreshPartyDetection() async {
         guard liveWebViews else { return }
+        // While Quick Book is driving the visible page, a background scan must
+        // not evaluate scripts that race the party selection.
+        if quickBookInFlight { return }
         syncStatus = "Scanning page..."
-        if browserWebView.url != nil {
+        if browserIsVisible, browserWebView.url != nil {
             await scan(browserWebView)
-            if !detectedPasses.isEmpty { return }
+            return
         }
         if sessionWebView.url == nil || loginRequired {
-            sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+            if !sessionWebView.isLoading {
+                sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+            }
             await waitForSessionDocument()
         }
         await scan(sessionWebView)
@@ -202,10 +246,8 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         guard liveWebViews else { return [] }
         guard !passes.isEmpty else { return [] }
-        if !browserIsVisible {
-            prepareSession()
-            await waitForSessionDocument()
-        }
+        prepareSession()
+        await waitForSessionDocument()
         await CookieSync.syncFromWebView()
 
         // Query the whole selected party in one reservation request so a date is
@@ -216,16 +258,45 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func runQuickBook(visualIds: [String], date: String) async {
         guard liveWebViews else { return }
+        guard !quickBookInFlight else { return }
+        quickBookInFlight = true
+        defer { quickBookInFlight = false }
+        syncStatus = "Waiting for the party page…"
         ensureBrowserReady()
-        await waitForBrowserDocument()
+        await waitUntilBrowserSettled()
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
-        _ = try? await browserWebView.callAsyncJavaScript(
+        let raw = try? await browserWebView.callAsyncJavaScript(
             "return await \(DisneySessionScripts.quickBook(visualIdsJSON: idsJSON, date: date))",
             arguments: [:],
             in: nil,
             contentWorld: .page
         )
+        let result = Self.quickBookResult(raw)
         await captureVisibleBrowserState()
+        if result.ok {
+            syncStatus = "Jumped to \(date). Confirm the reservation on the Disney page."
+        } else {
+            // Stay on the party page. Do not reload or navigate again.
+            syncStatus = result.message
+        }
+    }
+
+    private static func quickBookResult(_ raw: Any?) -> (ok: Bool, message: String) {
+        let text: String
+        if let string = raw as? String {
+            text = string
+        } else {
+            return (false, "Could not jump automatically. Select the passes on this page, then continue.")
+        }
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return (false, "Could not jump automatically. Select the passes on this page, then continue.")
+        }
+        let ok = (json["ok"] as? Bool) ?? false
+        if ok { return (true, "") }
+        let message = (json["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let message, !message.isEmpty { return (false, message) }
+        return (false, "Could not jump automatically. Select the passes on this page, then continue.")
     }
 
     /// Test seam: apply a detection payload without touching sheet presentation.
@@ -366,7 +437,10 @@ final class DisneySessionController: NSObject, ObservableObject {
         let payloadJSON = String(data: (try? JSONSerialization.data(withJSONObject: payload)) ?? Data(), encoding: .utf8) ?? "{}"
         let v2Query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: startDate, endDate: endDate)
         let functionBody = DisneySessionScripts.fetchAvailability(payloadJSON: payloadJSON, v2Query: v2Query)
-        let webView = browserIsVisible ? browserWebView : sessionWebView
+        // Always use the hidden session document. Running the availability
+        // script in the visible Quick Book page interrupted Disney's SPA and
+        // restarted the reservation flow.
+        let webView = sessionWebView
         let raw: Any?
         do {
             raw = try await AsyncTimeout.run(seconds: CheckTimeouts.javaScript, label: "Disney availability script") {
@@ -560,8 +634,9 @@ extension DisneySessionController: WKNavigationDelegate {
                 Task { await capture(from: sessionWebView) }
             }
         } else {
+            browserLoadInFlight = false
             resumeBrowserLoad()
-            Task { await captureVisibleBrowserState() }
+            scheduleBrowserCapture()
         }
     }
 
@@ -578,13 +653,36 @@ extension DisneySessionController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === storedBrowserWebView {
+            browserLoadInFlight = false
+            guard BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: browserProcessReloads) else {
+                syncStatus = "Disney page stopped. Tap Reload to try again."
+                return
+            }
+            browserProcessReloads += 1
+            webView.reload()
+            return
+        }
         webView.reload()
+    }
+
+    private func scheduleBrowserCapture() {
+        guard !browserCaptureScheduled else { return }
+        browserCaptureScheduled = true
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard let self else { return }
+            self.browserCaptureScheduled = false
+            guard !self.quickBookInFlight else { return }
+            await self.captureVisibleBrowserState()
+        }
     }
 
     private func resume(for webView: WKWebView) {
         if webView === storedSessionWebView {
             resumeSessionLoad()
         } else {
+            browserLoadInFlight = false
             resumeBrowserLoad()
         }
     }
@@ -597,7 +695,10 @@ extension DisneySessionController: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == false {
+        // Only adopt a main-frame popup. Loading subframe requests into this
+        // web view replaced the reservation page and restarted the flow.
+        if navigationAction.targetFrame == nil, let target = navigationAction.request.url,
+           !BrowserNavigationPolicy.isSameDocument(webView.url, target) {
             webView.load(navigationAction.request)
         }
         return nil

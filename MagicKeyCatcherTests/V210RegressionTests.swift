@@ -287,8 +287,10 @@ final class V210RegressionTests: XCTestCase {
 
     func testQuickBookScriptOnlyTicksSelectedPasses() {
         let script = DisneySessionScripts.quickBook(visualIdsJSON: "[\"pass-a\"]", date: "2027-01-04")
-        XCTAssertTrue(script.contains("clickIfNeeded(box, match)"))
+        XCTAssertTrue(script.contains("if (!match) { return; }"))
+        XCTAssertTrue(script.contains("if (!checked(box)) { box.click(); }"))
         XCTAssertFalse(script.contains("looksLikePass"))
+        XCTAssertTrue(script.contains("The party page did not finish loading"))
     }
 
     func testClientTokenGETPathIsUnchanged() {

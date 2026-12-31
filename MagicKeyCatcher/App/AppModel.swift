@@ -118,9 +118,7 @@ final class AppModel: ObservableObject {
     }
 
     func presentBrowser(bookingDate: String? = nil) {
-        if let bookingDate {
-            self.bookingDate = bookingDate
-        }
+        self.bookingDate = bookingDate
         session.setBrowserVisible(true)
         session.ensureBrowserReady()
         browserGate.present()
@@ -158,10 +156,13 @@ final class AppModel: ObservableObject {
         bookingDate = nil
         session.setBrowserVisible(false)
         isBrowserPresented = false
+        preserveWatchlistAcrossBrowser()
         Task {
             await session.captureVisibleBrowserState()
             mergeDetectedPasses()
+            preserveWatchlistAcrossBrowser()
             await refresh(reason: "browser-dismissed")
+            preserveWatchlistAcrossBrowser()
         }
     }
 
@@ -234,10 +235,26 @@ final class AppModel: ObservableObject {
     }
 
     func finishBrowserSession() async {
+        preserveWatchlistAcrossBrowser()
         await session.captureVisibleBrowserState()
         mergeDetectedPasses()
+        preserveWatchlistAcrossBrowser()
         dismissBrowserFromUser()
         await refresh(reason: "browser-dismissed")
+        preserveWatchlistAcrossBrowser()
+    }
+
+    /// Keeps watched dates across the Disney sheet. A dismiss must not drop a
+    /// future date, and an empty in-memory list is restored from disk.
+    func preserveWatchlistAcrossBrowser() {
+        if watchlist.isEmpty {
+            let stored = WatchlistPruner.prune(store.loadWatchlist())
+            if !stored.isEmpty {
+                watchlist = stored
+                activityLog.record("Restored \(stored.count) watchlist date\(stored.count == 1 ? "" : "s") after the Disney browser closed")
+            }
+        }
+        store.saveWatchlist(watchlist)
     }
 
     func useDetectedPasses() {
