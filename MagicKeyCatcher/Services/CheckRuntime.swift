@@ -33,7 +33,8 @@ enum AsyncTimeout {
                     }
                 }
             }
-            Task {
+            // Detached so a blocked main actor cannot delay the timeout itself.
+            Task.detached {
                 let nanos = UInt64(max(seconds, 0.1) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanos)
                 work.cancel()

@@ -518,7 +518,7 @@ final class AppModel: ObservableObject {
         pruneWatchlist()
         activityLog.record("Poll start · reason \(reason) · dates \(watchlist.count)")
         do {
-            try await AsyncTimeout.run(seconds: CheckTimeouts.wholeCheck, label: "Availability check") {
+            _ = try await AsyncTimeout.run(seconds: CheckTimeouts.wholeCheck, label: "Availability check") {
                 await self.performRefresh(reason: reason, generation: generation)
                 return true
             }
@@ -857,15 +857,21 @@ final class AppModel: ObservableObject {
         store.saveWatchlist(watchlist)
 
         guard verified, partyCount > 0, settings.notificationsEnabled else { return }
+        // Notification delivery must not hold the availability check open. A hung
+        // UNUserNotificationCenter call previously made verified checks time out.
         for item in WatchlistMatcher.newlyVerified(previous: previous, updated: watchlist) {
-            do {
-                try await NotificationService.shared.notifyVerifiedAvailability(
-                    date: item.date,
-                    park: item.parkPreference,
-                    passCount: partyCount
-                )
-            } catch {
-                activityLog.record("Notification failed · \(error.localizedDescription)")
+            let date = item.date
+            let park = item.parkPreference
+            Task {
+                do {
+                    try await NotificationService.shared.notifyVerifiedAvailability(
+                        date: date,
+                        park: park,
+                        passCount: partyCount
+                    )
+                } catch {
+                    self.activityLog.record("Notification failed · \(error.localizedDescription)")
+                }
             }
         }
     }

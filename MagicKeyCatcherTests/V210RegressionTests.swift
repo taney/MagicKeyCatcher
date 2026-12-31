@@ -163,8 +163,10 @@ final class V210RegressionTests: XCTestCase {
                 passes: passes
             )
         }
+        let started = Date()
         await model.checkNow(reason: "check-now")
-        XCTAssertEqual(model.lastCheckOutcome, .verified)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 10, "A verified check must not wait on notification delivery")
+        XCTAssertEqual(model.lastCheckOutcome, .verified, model.lastCheckDetail ?? "nil")
 
         model.setPassSelected("pass-d", isSelected: false)
         XCTAssertNil(model.snapshot)
