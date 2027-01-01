@@ -18,10 +18,10 @@ permissions:
   contents: write
 
 jobs:
-  # IPA build does not wait for simulator tests or the xcode-27 runner.
+  # IPA build does not wait for simulator tests. It requires Xcode 27 / iphoneos 27.1.
   ipa:
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: xcode-27
+    timeout-minutes: 90
     outputs:
       version: ${{ steps.package.outputs.version }}
       build: ${{ steps.package.outputs.build }}
@@ -32,15 +32,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select the newest installed Xcode
+      - name: Select Xcode 27
         id: xcode
         run: |
           set -euo pipefail
           sw_vers
           ls -d /Applications/Xcode*.app || true
-          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -d /Applications/Xcode_27.1.app ]; then
+            XCODE_APP=/Applications/Xcode_27.1.app
+          else
+            XCODE_APP="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
           if [ -z "${XCODE_APP}" ]; then
-            echo "No Xcode installation found"
+            echo "Xcode 27 is not installed. Refusing to build the Duo IPA with an older SDK."
             exit 1
           fi
           sudo xcode-select -s "${XCODE_APP}"
@@ -48,6 +52,13 @@ jobs:
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
           echo "Selected ${XCODE_APP}"
           echo "iphoneos SDK ${SDK_VERSION}"
+          case "${SDK_VERSION}" in
+            27.1*) ;;
+            *)
+              echo "Expected iphoneos 27.1 SDK, got ${SDK_VERSION}. Refusing to fall back."
+              exit 1
+              ;;
+          esac
           echo "xcode=${XCODE_APP}" >> "${GITHUB_OUTPUT}"
           echo "sdk=${SDK_VERSION}" >> "${GITHUB_OUTPUT}"
 
@@ -111,6 +122,17 @@ jobs:
           echo "build=${BUILD}" >> "${GITHUB_OUTPUT}"
           echo "unsigned_ipa=${IPA_NAME}" >> "${GITHUB_OUTPUT}"
           ls -lh "${IPA_NAME}"
+          SDK_NAME="$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "${APP_PATH}/Info.plist")"
+          PLATFORM_VERSION="$(/usr/libexec/PlistBuddy -c 'Print DTPlatformVersion' "${APP_PATH}/Info.plist")"
+          echo "DTSDKName ${SDK_NAME}"
+          echo "DTPlatformVersion ${PLATFORM_VERSION}"
+          case "${SDK_NAME} ${PLATFORM_VERSION}" in
+            *27.*) ;;
+            *)
+              echo "IPA SDK is not 27.x: DTSDKName=${SDK_NAME} DTPlatformVersion=${PLATFORM_VERSION}"
+              exit 1
+              ;;
+          esac
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4

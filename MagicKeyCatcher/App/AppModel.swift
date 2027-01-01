@@ -769,7 +769,8 @@ final class AppModel: ObservableObject {
         guard !isClearingSession else { return }
         isClearingSession = true
         defer { isClearingSession = false }
-        activityLog.record("Clear Cookies & Reset Session requested")
+        let cookiesBefore = await session.cookieNamesForTesting().count
+        activityLog.record("Clear Cookies & Reset Session requested · cookies before \(cookiesBefore)")
         checkGeneration += 1
         isRefreshing = false
         availabilityAuthRejected = false
@@ -797,9 +798,14 @@ final class AppModel: ObservableObject {
             watchlist[index].lastResultStale = watchlist[index].lastCheckedAt != nil
         }
         store.saveWatchlist(watchlist)
-        activityLog.record("Disney cookies, website data, and synced passes cleared · pass selection kept for the next sign-in")
+        let cookiesAfter = await session.cookieNamesForTesting().count
+        activityLog.record("Disney cookies, website data, and synced passes cleared · cookies after \(cookiesAfter) · pass selection kept for the next sign-in")
         if openSignIn {
+            // The reset alert promises a fresh Disney sign-in. Present it after
+            // the old web views and data store are gone.
+            try? await Task.sleep(nanoseconds: 300_000_000)
             presentBrowser()
+            activityLog.record("Reset · presenting fresh Disney sign-in")
         }
     }
 

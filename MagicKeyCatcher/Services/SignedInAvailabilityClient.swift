@@ -7,6 +7,11 @@ final class SignedInAvailabilityClient {
     private(set) var lastTokenSource: TokenSource = .none
     private(set) var lastDiagnostic: AvailabilityDiagnostic?
 
+    func clearCachedSession() {
+        lastTokenSource = .none
+        lastDiagnostic = nil
+    }
+
     init(session: URLSession? = nil) {
         if let session {
             self.session = session

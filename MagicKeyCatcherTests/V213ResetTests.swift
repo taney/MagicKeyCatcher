@@ -43,6 +43,10 @@ private final class FakeDisneyDataStore: DisneyDataStoreResetting {
         Array(cookiesByStore[activeKey] ?? [])
     }
 
+    func disneyCookieCount() async -> Int {
+        cookiesByStore[activeKey]?.count ?? 0
+    }
+
     func setCookie(_ cookie: HTTPCookie) async {
         var names = cookiesByStore[activeKey] ?? []
         names.insert(cookie.name)
@@ -69,8 +73,12 @@ final class V213ResetTests: XCTestCase {
         await session.setCookieForTesting(cookie)
         let planted = await session.cookieNamesForTesting()
         XCTAssertTrue(planted.contains("mkc_reset_probe"))
+        let before = await session.dataStoreResetter.disneyCookieCount()
+        XCTAssertGreaterThan(before, 0)
 
         await session.clearWebsiteDataAndReset()
+        let after = await session.dataStoreResetter.disneyCookieCount()
+        XCTAssertEqual(after, 0)
         let afterFirst = await session.cookieNamesForTesting()
         XCTAssertFalse(afterFirst.contains("mkc_reset_probe"))
         XCTAssertTrue(afterFirst.isEmpty, "Cookies remained after the first reset: \(afterFirst)")

@@ -161,6 +161,9 @@ final class DisneySessionController: NSObject, ObservableObject {
             return
         }
 
+        let cookiesBefore = await dataStoreResetter.disneyCookieCount()
+        diagnosticHandler?("Reset · Disney cookies before wipe · \(cookiesBefore)")
+
         if liveWebViews {
             // Tear down on the main actor before any store wipe. A store removal
             // while a web view, delegate, or message handler is still attached
@@ -173,17 +176,18 @@ final class DisneySessionController: NSObject, ObservableObject {
             resetPlaceholderWebView = nil
             webViewEpoch += 1
             await Task.yield()
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             retiring.forEach { webView in
                 webView.stopLoading()
                 webView.removeFromSuperview()
             }
-            DisneyWebsiteData.releaseRetainedStore()
         } else {
             retiredWebViewCount += 2
         }
 
         let previousIdentifier = dataStoreResetter.currentIdentifier
+        // Always wipe the default store and the identified store the Disney
+        // web views used. An upgrade can still be signed in on the default store.
         if dataStoreResetter.wipesDefaultStore {
             await dataStoreResetter.wipeDefaultStore()
         }
@@ -191,10 +195,15 @@ final class DisneySessionController: NSObject, ObservableObject {
             await dataStoreResetter.wipeIdentifiedStore(previousIdentifier)
         }
         clearAppCookieState()
+        if liveWebViews {
+            DisneyWebsiteData.releaseRetainedStore()
+        }
         if let previousIdentifier {
             await dataStoreResetter.removeIdentifiedStore(previousIdentifier)
         }
         _ = dataStoreResetter.adoptNewStore()
+        let cookiesAfter = await dataStoreResetter.disneyCookieCount()
+        diagnosticHandler?("Reset · Disney cookies after wipe · \(cookiesAfter)")
 
         if liveWebViews {
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -207,6 +216,7 @@ final class DisneySessionController: NSObject, ObservableObject {
             // Only the hidden session page loads now. The visible browser loads
             // when the user opens sign-in, so two SPAs do not start together.
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+            browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
             diagnosticHandler?("Reset · web stack relaunched · memory \(ProcessMemory.footprintMB()) MB")
         }
         acceptsPassCapture = true
@@ -220,6 +230,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
         URLCache.shared.removeAllCachedResponses()
+        SignedInAvailabilityClient.shared.clearCachedSession()
     }
 
     private func tearDownWebViews() {

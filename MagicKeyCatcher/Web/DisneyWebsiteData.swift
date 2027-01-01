@@ -16,6 +16,7 @@ protocol DisneyDataStoreResetting: AnyObject {
     func removeIdentifiedStore(_ identifier: UUID) async
     func adoptNewStore() -> UUID
     func cookieNames() async -> [String]
+    func disneyCookieCount() async -> Int
     func setCookie(_ cookie: HTTPCookie) async
 }
 
@@ -25,11 +26,16 @@ final class LiveDisneyDataStore: DisneyDataStoreResetting {
     var wipesDefaultStore: Bool { DisneyWebsiteData.wipesDefaultStore }
 
     func wipeDefaultStore() async {
-        await DisneyWebsiteData.wipe(.default())
+        await DisneyWebsiteData.wipe(WKWebsiteDataStore.default())
     }
 
     func wipeIdentifiedStore(_ identifier: UUID) async {
-        await DisneyWebsiteData.wipe(WKWebsiteDataStore(forIdentifier: identifier))
+        // Wipe the retained store the web views actually used. A second
+        // WKWebsiteDataStore(forIdentifier:) can miss data still held by the live store.
+        let store = DisneyWebsiteData.currentIdentifier == identifier
+            ? DisneyWebsiteData.activeStore()
+            : WKWebsiteDataStore(forIdentifier: identifier)
+        await DisneyWebsiteData.wipe(store)
     }
 
     func removeIdentifiedStore(_ identifier: UUID) async {
@@ -42,6 +48,10 @@ final class LiveDisneyDataStore: DisneyDataStoreResetting {
 
     func cookieNames() async -> [String] {
         await DisneyWebsiteData.cookieNames()
+    }
+
+    func disneyCookieCount() async -> Int {
+        await DisneyWebsiteData.disneyCookieCount()
     }
 
     func setCookie(_ cookie: HTTPCookie) async {
@@ -115,22 +125,44 @@ enum DisneyWebsiteData {
     }
 
     static func wipe(_ store: WKWebsiteDataStore) async {
-        _ = try? await AsyncTimeout.run(seconds: 12, label: "Disney website data wipe") {
-            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-            return true
-        }
-        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+                continuation.resume()
             }
         }
-        for cookie in cookies {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                Task { @MainActor in
-                    store.httpCookieStore.delete(cookie) { continuation.resume() }
-                }
-            }
+        let cookies = await allCookies(in: store)
+        for cookie in cookies where isDisneyCookie(cookie) || true {
+            await delete(cookie, from: store)
         }
+        // A second pass catches cookies the first removal reported before the store settled.
+        let remaining = await allCookies(in: store)
+        for cookie in remaining {
+            await delete(cookie, from: store)
+        }
+    }
+
+    static func isDisneyCookie(_ cookie: HTTPCookie) -> Bool {
+        let domain = cookie.domain.lowercased()
+        return domain.contains("disney") || domain.contains("go.com")
+    }
+
+    static func allCookies(in store: WKWebsiteDataStore) async -> [HTTPCookie] {
+        await withCheckedContinuation { continuation in
+            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        }
+    }
+
+    static func delete(_ cookie: HTTPCookie, from store: WKWebsiteDataStore) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            store.httpCookieStore.delete(cookie) { continuation.resume() }
+        }
+    }
+
+    static func disneyCookieCount() async -> Int {
+        let webCookies = await allCookies(in: activeStore())
+        let shared = HTTPCookieStorage.shared.cookies ?? []
+        let names = (webCookies + shared).filter(isDisneyCookie).map { "\($0.domain)|\($0.name)" }
+        return Set(names).count
     }
 
     static func cookieNames() async -> [String] {
