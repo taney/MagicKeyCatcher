@@ -87,6 +87,49 @@ struct WatchlistItem: Identifiable, Codable, Hashable {
     }
 }
 
+enum WatchlistMerge {
+    /// One watch per date. A second park choice for that date becomes one Either watch.
+    static func merged(_ items: [WatchlistItem]) -> [WatchlistItem] {
+        var byDate: [String: WatchlistItem] = [:]
+        for item in items.sorted(by: { $0.createdAt < $1.createdAt }) {
+            if var existing = byDate[item.date] {
+                if existing.parkPreference != item.parkPreference {
+                    existing.parkPreference = .either
+                }
+                if item.lastCheckedAt ?? .distantPast > existing.lastCheckedAt ?? .distantPast {
+                    existing.lastVerifiedAvailable = item.lastVerifiedAvailable
+                    existing.lastCheckedAt = item.lastCheckedAt
+                    existing.lastSource = item.lastSource
+                    existing.lastResultStale = item.lastResultStale
+                    existing.lastAvailableParks = item.lastAvailableParks
+                    existing.lastSelectedPassCount = item.lastSelectedPassCount
+                }
+                byDate[item.date] = existing
+            } else {
+                byDate[item.date] = item
+            }
+        }
+        return byDate.values.sorted { $0.date < $1.date }
+    }
+
+    static func label(preference: ParkPreference, availableParks: [String]) -> String {
+        switch preference {
+        case .disneylandPark:
+            return "DL"
+        case .californiaAdventure:
+            return "DCA"
+        case .either:
+            let parks = Set(availableParks)
+            let dl = parks.contains(ParkPreference.disneylandPark.rawValue)
+            let dca = parks.contains(ParkPreference.californiaAdventure.rawValue)
+            if dl && dca { return "DL + DCA available" }
+            if dl { return "DL available" }
+            if dca { return "DCA available" }
+            return "Either Park"
+        }
+    }
+}
+
 enum WatchlistMatcher {
     static func item(_ item: WatchlistItem, matches result: DateAvailabilityResult) -> Bool {
         item.date == result.date && item.parkPreference == result.parkPreference

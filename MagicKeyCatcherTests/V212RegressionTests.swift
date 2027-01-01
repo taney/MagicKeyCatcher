@@ -30,7 +30,7 @@ final class V212RegressionTests: XCTestCase {
     }
 
     func testBlankTerminatedPageIsRecoveredByLoadingAgain() {
-        XCTAssertTrue(BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: 0))
+        XCTAssertFalse(BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: 0))
         XCTAssertFalse(
             BrowserNavigationPolicy.shouldReloadAfterProcessTermination(
                 reloads: BrowserNavigationPolicy.maxProcessReloads

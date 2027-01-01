@@ -22,7 +22,9 @@ enum DisneySessionScripts {
         Element.prototype.attachShadow = function(init) {
           const root = originalAttachShadow.call(this, init);
           try {
-            window.__mkcClosedRoots.push(root);
+            if (window.__mkcClosedRoots.length < 40) {
+              window.__mkcClosedRoots.push(root);
+            }
             window.__mkcCaptured.shadowRoots = window.__mkcClosedRoots.length;
           } catch (e) {}
           return root;
@@ -93,19 +95,23 @@ enum DisneySessionScripts {
 
       function collectText() {
         const chunks = [];
-        const visit = (root) => {
-          if (!root) return;
+        let visited = 0;
+        const visit = (root, depth) => {
+          if (!root || depth > 6 || visited > 400) return;
           try {
-            const text = root.innerText || root.textContent || '';
+            const text = (root.innerText || root.textContent || '').slice(0, 4000);
             if (text) chunks.push(text);
           } catch (e) {}
-          const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-          nodes.forEach((node) => {
-            if (node.shadowRoot) visit(node.shadowRoot);
-          });
+          const children = root.children ? Array.from(root.children) : [];
+          for (let i = 0; i < children.length && visited < 400; i++) {
+            visited += 1;
+            const node = children[i];
+            if (node && node.shadowRoot) visit(node.shadowRoot, depth + 1);
+            else if (node && node.children && node.children.length) visit(node, depth);
+          }
         };
-        visit(document);
-        (window.__mkcClosedRoots || []).forEach(visit);
+        visit(document, 0);
+        (window.__mkcClosedRoots || []).slice(0, 20).forEach((root) => visit(root, 1));
         try {
           for (let i = 0; i < window.frames.length; i++) {
             try { chunks.push(window.frames[i].document.body ? window.frames[i].document.body.innerText : ''); } catch (e) {}
@@ -130,8 +136,11 @@ enum DisneySessionScripts {
           const response = await originalFetch.apply(this, arguments);
           try {
             const url = requestURL(arguments[0]);
-            const clone = response.clone();
-            inspectBody(url, await clone.text());
+            if (/pass|party|guest|entitlement|visual/i.test(url)) {
+              const clone = response.clone();
+              const text = await clone.text();
+              if (text && text.length < 200000) inspectBody(url, text);
+            }
           } catch (e) {}
           return response;
         };
@@ -145,16 +154,18 @@ enum DisneySessionScripts {
       };
       XMLHttpRequest.prototype.send = function() {
         this.addEventListener('load', function() {
-          try { inspectBody(this.__mkcUrl || '', this.responseText || ''); } catch (e) {}
+          try {
+            const url = String(this.__mkcUrl || '');
+            const text = this.responseText || '';
+            if (/pass|party|guest|entitlement|visual/i.test(url) && text.length < 200000) inspectBody(url, text);
+          } catch (e) {}
         });
         return originalSend.apply(this, arguments);
       };
 
-      // Do not poll the DOM on a timer. A 1.5s scan loop republished unchanged
-      // passes and forced the app to rewrite state on every tick.
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function() { collectText(); });
-      }
+      // Do not walk the party page on load. The reservation SPA builds a large
+      // shadow tree, and a full walk right after Create Your Party renders was
+      // killing the WebContent process. Pass capture runs later, with a bound.
     })();
     """
 
@@ -179,25 +190,30 @@ enum DisneySessionScripts {
         });
       }
 
-      function visit(root) {
-        if (!root) return;
+      let visited = 0;
+      function visit(root, depth) {
+        if (!root || depth > 6 || visited > 400) return;
         try {
-          const text = root.innerText || root.textContent || '';
+          const text = (root.innerText || root.textContent || '').slice(0, 4000);
           if (text) texts.push(text);
         } catch (e) {}
-        const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-        nodes.forEach((node) => {
-          if (node.shadowRoot) {
+        const children = root.children ? Array.from(root.children) : [];
+        for (let i = 0; i < children.length && visited < 400; i++) {
+          visited += 1;
+          const node = children[i];
+          if (node && node.shadowRoot) {
             shadowRoots += 1;
-            visit(node.shadowRoot);
+            visit(node.shadowRoot, depth + 1);
+          } else if (node && node.children && node.children.length) {
+            visit(node, depth);
           }
-        });
+        }
       }
 
       function scanWindow(win) {
         try {
-          visit(win.document);
-          ((win.__mkcClosedRoots) || []).forEach((root) => { shadowRoots += 1; visit(root); });
+          visit(win.document, 0);
+          ((win.__mkcClosedRoots) || []).slice(0, 20).forEach((root) => { shadowRoots += 1; visit(root, 1); });
           ((win.__mkcCaptured && win.__mkcCaptured.passes) || []).forEach((item) => {
             add(item.visualId, item.sku, item.displayName, item.passType);
           });

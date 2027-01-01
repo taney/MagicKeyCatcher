@@ -44,7 +44,10 @@ enum BrowserNavigationPolicy {
         return true
     }
 
+    /// A terminated party page stays on the stopped message. Reloading it
+    /// immediately hits the same crash and hides the page the user was using.
     static func shouldReloadAfterProcessTermination(reloads: Int) -> Bool {
-        reloads < maxProcessReloads
+        _ = reloads
+        return false
     }
 }

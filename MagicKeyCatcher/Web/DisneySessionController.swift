@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import WebKit
 
@@ -38,6 +39,8 @@ final class DisneySessionController: NSObject, ObservableObject {
     private var browserCaptureScheduled = false
     private var webViewsSuspended = false
     private var resetPlaceholderWebView: WKWebView?
+    private var sessionContentController: WKUserContentController?
+    private var browserContentController: WKUserContentController?
 
     var sessionWebView: WKWebView {
         if let storedSessionWebView { return storedSessionWebView }
@@ -46,6 +49,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         storedSessionWebView = webView
+        sessionContentController = webView.configuration.userContentController
         return webView
     }
 
@@ -57,6 +61,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         storedBrowserWebView = webView
+        browserContentController = webView.configuration.userContentController
         return webView
     }
 
@@ -82,6 +87,9 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func prepareSession() {
         guard liveWebViews else { return }
+        // The visible browser already holds the reservation page. Loading the
+        // same SPA in the hidden view doubles memory and can kill both pages.
+        if browserIsVisible { return }
         if sessionWebView.url == nil && !sessionWebView.isLoading {
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
         }
@@ -154,11 +162,13 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
 
         if liveWebViews {
-            // Drop every live web view before touching a data store. A store wipe
-            // while any view still uses that store terminates the next page.
+            // Tear down on the main actor before any store wipe. A store removal
+            // while a web view, delegate, or message handler is still attached
+            // can terminate the app.
             webViewsSuspended = true
             let retiring = [storedSessionWebView, storedBrowserWebView, resetPlaceholderWebView].compactMap { $0 }
             retiredWebViewCount += retiring.count
+            diagnosticHandler?("Reset · stopping \(retiring.count) web views · memory \(ProcessMemory.footprintMB()) MB")
             tearDownWebViews()
             resetPlaceholderWebView = nil
             webViewEpoch += 1
@@ -168,6 +178,7 @@ final class DisneySessionController: NSObject, ObservableObject {
                 webView.stopLoading()
                 webView.removeFromSuperview()
             }
+            DisneyWebsiteData.releaseRetainedStore()
         } else {
             retiredWebViewCount += 2
         }
@@ -186,7 +197,6 @@ final class DisneySessionController: NSObject, ObservableObject {
         _ = dataStoreResetter.adoptNewStore()
 
         if liveWebViews {
-            // Removal can finish before the old WebContent processes exit.
             try? await Task.sleep(nanoseconds: 350_000_000)
             webViewsSuspended = false
             recreateWebViews()
@@ -194,8 +204,10 @@ final class DisneySessionController: NSObject, ObservableObject {
             browserProcessReloads = 0
             browserLoadInFlight = false
             quickBookInFlight = false
+            // Only the hidden session page loads now. The visible browser loads
+            // when the user opens sign-in, so two SPAs do not start together.
             sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
-            browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+            diagnosticHandler?("Reset · web stack relaunched · memory \(ProcessMemory.footprintMB()) MB")
         }
         acceptsPassCapture = true
     }
@@ -223,11 +235,21 @@ final class DisneySessionController: NSObject, ObservableObject {
     private func retire(_ webView: WKWebView?) {
         guard let webView else { return }
         webView.stopLoading()
+        let controller: WKUserContentController?
+        if webView === storedSessionWebView {
+            controller = sessionContentController
+        } else if webView === storedBrowserWebView {
+            controller = browserContentController
+        } else {
+            controller = webView.configuration.userContentController
+        }
+        controller?.removeScriptMessageHandler(forName: "mkcCapture")
+        controller?.removeAllUserScripts()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
-        webView.configuration.userContentController.removeAllUserScripts()
-        webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.removeFromSuperview()
+        if webView === storedSessionWebView { sessionContentController = nil }
+        if webView === storedBrowserWebView { browserContentController = nil }
     }
 
     /// Test seam: plant a cookie in the active Disney data store.
@@ -556,10 +578,22 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
     }
 
+    /// Prefer the visible Disney page when it is already on the reservation
+    /// origin. Otherwise use the hidden session page, and do not start a second
+    /// copy of the party SPA while the browser is showing one.
+    private func availabilityWebView() -> WKWebView {
+        if browserIsVisible, browserWebView.url?.host == "disneyland.disney.go.com", !quickBookInFlight {
+            return browserWebView
+        }
+        return sessionWebView
+    }
+
     private func ensureSessionOnDisneyOrigin() async {
         guard liveWebViews else { return }
-        let host = sessionWebView.url?.host ?? ""
-        if host == "disneyland.disney.go.com", !sessionWebView.isLoading { return }
+        let webView = availabilityWebView()
+        let host = webView.url?.host ?? ""
+        if host == "disneyland.disney.go.com", !webView.isLoading { return }
+        if browserIsVisible { return }
         diagnosticHandler?("Availability · session page host \(host.isEmpty ? "none" : host) · reloading Disney reservation origin")
         sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
         await waitForSessionDocument()
@@ -574,7 +608,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         // Always use the hidden session document. Running the availability
         // script in the visible Quick Book page interrupted Disney's SPA and
         // restarted the reservation flow.
-        let webView = sessionWebView
+        let webView = availabilityWebView()
         let raw: Any?
         do {
             raw = try await AsyncTimeout.run(seconds: CheckTimeouts.javaScript, label: "Disney availability script") {
@@ -790,6 +824,7 @@ extension DisneySessionController: WKNavigationDelegate {
         } else {
             browserLoadInFlight = false
             resumeBrowserLoad()
+            diagnosticHandler?("Disney page finished · memory \(ProcessMemory.footprintMB()) MB · \(webView.url?.path ?? "")")
             scheduleBrowserCapture()
         }
     }
@@ -809,30 +844,14 @@ extension DisneySessionController: WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         processTerminationCount += 1
         let which = webView === storedBrowserWebView ? "browser" : (webView === storedSessionWebView ? "session" : "other")
-        diagnosticHandler?("WebContent process terminated · \(which) · count \(processTerminationCount) · quickBook \(quickBookInFlight)")
+        let url = webView.url?.absoluteString ?? "none"
+        diagnosticHandler?("WebContent process terminated · \(which) · count \(processTerminationCount) · quickBook \(quickBookInFlight) · memory \(ProcessMemory.footprintMB()) MB · url \(url)")
         guard !webViewsSuspended else { return }
+        // Do not reload automatically. The party page was dying again on the
+        // reload, and the user needs the stopped page to stay put until Reload.
         if webView === storedBrowserWebView {
             browserLoadInFlight = false
-            guard BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: browserProcessReloads) else {
-                syncStatus = "Disney page stopped. Tap Reload to try again."
-                return
-            }
-            browserProcessReloads += 1
-            recoverTerminatedWebView(webView)
-            return
-        }
-        if webView === storedSessionWebView {
-            recoverTerminatedWebView(webView)
-        }
-    }
-
-    private func recoverTerminatedWebView(_ webView: WKWebView) {
-        // reload() does nothing when the crashed view has no URL, which leaves
-        // the sheet blank. Load the reservation page again in that case.
-        if webView.url == nil {
-            webView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
-        } else {
-            webView.reload()
+            syncStatus = "Disney page stopped. Tap Reload to try again."
         }
     }
 
@@ -840,7 +859,8 @@ extension DisneySessionController: WKNavigationDelegate {
         guard !browserCaptureScheduled else { return }
         browserCaptureScheduled = true
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            // Let Create Your Party finish rendering before the bounded scan.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let self else { return }
             self.browserCaptureScheduled = false
             guard !self.quickBookInFlight else { return }
@@ -872,6 +892,20 @@ extension DisneySessionController: WKUIDelegate {
             webView.load(navigationAction.request)
         }
         return nil
+    }
+}
+
+enum ProcessMemory {
+    static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { rebound in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), rebound, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return -1 }
+        return Int(info.phys_footprint / 1_048_576)
     }
 }
 

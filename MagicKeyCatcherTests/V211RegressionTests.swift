@@ -40,7 +40,7 @@ final class V211RegressionTests: XCTestCase {
     }
 
     func testProcessTerminationReloadStopsAfterTheCap() {
-        XCTAssertTrue(BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: 0))
+        XCTAssertFalse(BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: 0))
         XCTAssertFalse(BrowserNavigationPolicy.shouldReloadAfterProcessTermination(reloads: 1))
         XCTAssertFalse(
             BrowserNavigationPolicy.shouldReloadAfterProcessTermination(

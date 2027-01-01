@@ -66,11 +66,38 @@ enum DisneyWebsiteData {
         return UUID(uuidString: raw)
     }
 
+    /// One live store object. Creating a new `WKWebsiteDataStore(forIdentifier:)`
+    /// and dropping it can kill the WebContent process that still uses that store.
+    private static var retainedStore: WKWebsiteDataStore?
+    private static var retainedIdentifier: UUID?
+    private static var retainedDefault = false
+
     static func activeStore() -> WKWebsiteDataStore {
         if let currentIdentifier {
-            return WKWebsiteDataStore(forIdentifier: currentIdentifier)
+            if let retainedStore, retainedIdentifier == currentIdentifier {
+                return retainedStore
+            }
+            let store = WKWebsiteDataStore(forIdentifier: currentIdentifier)
+            retainedStore = store
+            retainedIdentifier = currentIdentifier
+            retainedDefault = false
+            return store
         }
-        return .default()
+        if let retainedStore, retainedDefault {
+            return retainedStore
+        }
+        let store = WKWebsiteDataStore.default()
+        retainedStore = store
+        retainedIdentifier = nil
+        retainedDefault = true
+        return store
+    }
+
+    /// Drop the retained store only after every web view using it is gone.
+    static func releaseRetainedStore() {
+        retainedStore = nil
+        retainedIdentifier = nil
+        retainedDefault = false
     }
 
     static func adoptNewStore() -> UUID {

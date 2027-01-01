@@ -83,14 +83,14 @@ final class AppModel: ObservableObject {
         self.session = DisneySessionController(liveWebViews: liveSession)
         self.settings = store.loadSettings()
         let loadedWatchlist = store.loadWatchlist()
-        self.watchlist = WatchlistPruner.prune(loadedWatchlist)
+        self.watchlist = WatchlistMerge.merged(WatchlistPruner.prune(loadedWatchlist))
+        if self.watchlist.count != loadedWatchlist.count {
+            store.saveWatchlist(self.watchlist)
+        }
         let loadedPasses = store.loadPasses()
         self.passes = PassCaptureParser.deduplicated(loadedPasses)
         if self.passes.count != loadedPasses.count {
             store.savePasses(self.passes)
-        }
-        if self.watchlist.count != loadedWatchlist.count {
-            store.saveWatchlist(self.watchlist)
         }
         restoreLastCheck()
         if let cached = store.loadCalendarCache(productType: calendarProductType) {
@@ -471,8 +471,17 @@ final class AppModel: ObservableObject {
     }
 
     func addWatch(date: String, park: ParkPreference) {
-        if watchlist.contains(where: { $0.date == date && $0.parkPreference == park }) {
+        if let index = watchlist.firstIndex(where: { $0.date == date }) {
+            let existing = watchlist[index]
             selectedDate = date
+            if existing.parkPreference == park {
+                watchTodayMessage = "\(ParkCalendar.displayString(for: date)) is already watched for \(WatchlistMerge.label(preference: park, availableParks: existing.lastAvailableParks))."
+                return
+            }
+            watchlist[index].parkPreference = .either
+            store.saveWatchlist(watchlist)
+            watchTodayMessage = "Updated the \(date) watch to one entry. DL and DCA stay together instead of a second watch."
+            activityLog.record("Watch merged · \(date) · \(existing.parkPreference.shortName) + \(park.shortName) · Either")
             return
         }
         watchlist.append(WatchlistItem(date: date, parkPreference: park))

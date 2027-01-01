@@ -191,7 +191,7 @@ struct WatchlistRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ParkCalendar.displayString(for: item.date))
                         .font(.headline)
-                    Text(item.parkPreference.displayName)
+                    Text(WatchlistMerge.label(preference: item.parkPreference, availableParks: result?.availableParks ?? item.lastAvailableParks))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let checked = item.lastCheckedAt {
