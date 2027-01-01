@@ -159,7 +159,9 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
 
         let previousIdentifier = DisneyWebsiteData.currentIdentifier
-        await DisneyWebsiteData.wipe(.default())
+        if DisneyWebsiteData.wipesDefaultStore {
+            await DisneyWebsiteData.wipe(.default())
+        }
         if let previousIdentifier {
             await DisneyWebsiteData.wipe(WKWebsiteDataStore(forIdentifier: previousIdentifier))
         }
@@ -215,8 +217,10 @@ final class DisneySessionController: NSObject, ObservableObject {
     /// Test seam: plant a cookie in the active Disney data store.
     func setCookieForTesting(_ cookie: HTTPCookie) async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DisneyWebsiteData.activeStore().httpCookieStore.setCookie(cookie) {
-                continuation.resume()
+            Task { @MainActor in
+                DisneyWebsiteData.activeStore().httpCookieStore.setCookie(cookie) {
+                    continuation.resume()
+                }
             }
         }
     }

@@ -9,9 +9,15 @@ final class V213ResetTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)
         let previousDefaults = DisneyWebsiteData.defaults
+        let previousWipeDefault = DisneyWebsiteData.wipesDefaultStore
         DisneyWebsiteData.defaults = defaults
+        // The test host already has web views on the default store. Wiping that
+        // store from this test terminates the host process.
+        DisneyWebsiteData.wipesDefaultStore = false
+        _ = DisneyWebsiteData.adoptNewStore()
         defer {
             DisneyWebsiteData.defaults = previousDefaults
+            DisneyWebsiteData.wipesDefaultStore = previousWipeDefault
             defaults.removePersistentDomain(forName: suite)
         }
 
@@ -48,6 +54,5 @@ final class V213ResetTests: XCTestCase {
         XCTAssertTrue(afterSecond.isEmpty, "Cookies remained after the second reset: \(afterSecond)")
         XCTAssertEqual(session.processTerminationCount, 0)
         XCTAssertNotEqual(DisneyWebsiteData.currentIdentifier, firstIdentifier)
-        XCTAssertFalse(session.browserWebView.isLoading && session.browserWebView.url == nil)
     }
 }

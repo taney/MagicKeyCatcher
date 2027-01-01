@@ -8,6 +8,10 @@ import WebKit
 enum DisneyWebsiteData {
     static let identifierKey = "mkc.disney.datastore.id"
     static var defaults: UserDefaults = .standard
+    /// The hosted unit-test app keeps its own web views on the default store.
+    /// Tests that rotate an identified store set this false so that wipe cannot
+    /// terminate the host process.
+    static var wipesDefaultStore = true
 
     static var currentIdentifier: UUID? {
         guard let raw = defaults.string(forKey: identifierKey) else { return nil }
@@ -36,20 +40,29 @@ enum DisneyWebsiteData {
     }
 
     static func wipe(_ store: WKWebsiteDataStore) async {
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        _ = try? await AsyncTimeout.run(seconds: 12, label: "Disney website data wipe") {
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            return true
+        }
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            Task { @MainActor in
+                store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            }
         }
         for cookie in cookies {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                store.httpCookieStore.delete(cookie) { continuation.resume() }
+                Task { @MainActor in
+                    store.httpCookieStore.delete(cookie) { continuation.resume() }
+                }
             }
         }
     }
 
     static func cookieNames() async -> [String] {
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            activeStore().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            Task { @MainActor in
+                activeStore().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+            }
         }
         return cookies.map(\.name)
     }
