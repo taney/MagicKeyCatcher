@@ -52,17 +52,28 @@ final class SignedInAvailabilityClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("en_US", forHTTPHeaderField: "accept-language")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate))
         if let token = await bearer(override: bearerOverride) {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("BEARER \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(token.suffix(20)) + "Tmkc", forHTTPHeaderField: "x-conversation-id")
         }
         request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v3")
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        lastDiagnostic = AvailabilityDiagnostic(endpoint: "availability v3", status: status, tokenSource: lastTokenSource, date: startDate)
+        lastDiagnostic = AvailabilityDiagnostic(
+            endpoint: "availability v3 via URLSession",
+            status: status,
+            tokenSource: lastTokenSource,
+            date: startDate,
+            path: "/availability/api/v3/availabilities",
+            errorName: "",
+            responseBytes: data.count,
+            origin: "URLSession"
+        )
         try Self.validate(response: response, data: data, endpoint: "availability v3")
         return try AvailabilityParser.parse(data: data)
     }
@@ -72,15 +83,27 @@ final class SignedInAvailabilityClient {
         guard let url = URL(string: DisneyURLs.availabilityV2 + "?" + query) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("en_US", forHTTPHeaderField: "accept-language")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
+        request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         if let token = await bearer(override: bearerOverride) {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("BEARER \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(token.suffix(20)) + "Tmkc", forHTTPHeaderField: "x-conversation-id")
         }
         request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v2")
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        lastDiagnostic = AvailabilityDiagnostic(endpoint: "availability v2", status: status, tokenSource: lastTokenSource, date: startDate)
+        lastDiagnostic = AvailabilityDiagnostic(
+            endpoint: "availability v2 via URLSession",
+            status: status,
+            tokenSource: lastTokenSource,
+            date: startDate,
+            path: "/availability/api/v2/availabilities/",
+            errorName: "",
+            responseBytes: data.count,
+            origin: "URLSession"
+        )
         try Self.validate(response: response, data: data, endpoint: "availability v2")
         return try AvailabilityParser.parse(data: data)
     }
@@ -120,14 +143,35 @@ final class SignedInAvailabilityClient {
 
     /// Reads the signed-in Disney cookie copied from WKWebView. Never log this value.
     static func sessionCookieToken() -> String? {
-        let names = ["pep_oauth_token", "AUTH_TOKEN", "access_token"]
         let cookies = HTTPCookieStorage.shared.cookies ?? []
+        if let jwt = cookies.first(where: { $0.name == "pep_jwt_token" && $0.domain.contains("disney") && !$0.value.isEmpty })?.value,
+           let access = accessToken(fromPepJWT: jwt) {
+            return access
+        }
+        let names = ["pep_oauth_token", "AUTH_TOKEN", "access_token"]
         for name in names {
             if let cookie = cookies.first(where: { $0.name == name && $0.domain.contains("disney") && !$0.value.isEmpty }) {
                 return cookie.value
             }
         }
         return nil
+    }
+
+    /// Reads the Disney access token out of the pep_jwt_token cookie. Never log the result.
+    static func accessToken(fromPepJWT jwt: String) -> String? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while payload.count % 4 != 0 { payload.append("=") }
+        guard let data = Data(base64Encoded: payload),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let disney = json["disney"] as? [String: Any],
+              let token = disney["token"] as? [String: Any],
+              let access = token["access_token"] as? String,
+              !access.isEmpty else {
+            return nil
+        }
+        return access
     }
 
     private func clientToken() async throws -> String {

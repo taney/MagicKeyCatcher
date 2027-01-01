@@ -115,6 +115,30 @@ final class AppModel: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
+        session.diagnosticHandler = { [weak self] message in
+            self?.activityLog.record(message)
+        }
+    }
+
+    func noteCalendarFilter(_ preference: ParkPreference) {
+        let sample = watchlist.first?.date ?? calendarDays.first?.date ?? "none"
+        let verified = CalendarAvailability.verifiedResult(day: sample, park: preference, results: snapshot?.resultsByDate ?? [:])
+        let parks = verified?.availableParks.joined(separator: ",") ?? "none"
+        let label = verified.map { CalendarAvailability.label(for: Set($0.availableParks), preference: preference).rawValue } ?? "none"
+        activityLog.record("Calendar filter · \(preference.shortName) · key \(sample)|\(preference.rawValue) · verified \(verified?.verifiedAvailable == true) · parks \(parks) · label \(label)")
+    }
+
+    func debugLogText() -> String {
+        var lines = [
+            "MagicKeyCatcher \(AppVersion.label)",
+            "Last check · \(lastCheckDetail ?? "none")",
+            "Poll · \(pollDetail)"
+        ]
+        if let diagnostic = session.lastAvailabilityDiagnostic ?? SignedInAvailabilityClient.shared.lastDiagnostic {
+            lines.append(diagnostic.redactedLogLine(appVersion: AppVersion.marketing, build: AppVersion.build))
+        }
+        lines.append(activityLog.exportedText)
+        return lines.joined(separator: "\n")
     }
 
     func presentBrowser(bookingDate: String? = nil) {
@@ -657,6 +681,13 @@ final class AppModel: ObservableObject {
                 }
             }
 
+            let successStatus = session.lastAvailabilityDiagnostic?.status ?? 0
+            guard (200..<300).contains(successStatus) else {
+                throw AvailabilityCheckError(
+                    message: "Verified Pass Availability did not get a successful Disney response (HTTP \(successStatus)).",
+                    authenticationFailure: false
+                )
+            }
             availabilityAuthRejected = false
             snapshot = AvailabilitySnapshot(
                 fetchedAt: Date(),
@@ -820,9 +851,12 @@ final class AppModel: ObservableObject {
     }
 
     private func logAvailabilityDiagnostic(date: String?) {
-        let diagnostic = session.lastAvailabilityDiagnostic
+        var diagnostic = session.lastAvailabilityDiagnostic
             ?? SignedInAvailabilityClient.shared.lastDiagnostic
             ?? AvailabilityDiagnostic(endpoint: "availability", status: 0, tokenSource: SignedInAvailabilityClient.shared.lastTokenSource, date: date)
+        if let date, !date.isEmpty {
+            diagnostic.date = date
+        }
         activityLog.record(
             diagnostic.redactedLogLine(appVersion: AppVersion.marketing, build: AppVersion.build),
             verbose: true
@@ -833,10 +867,12 @@ final class AppModel: ObservableObject {
         for item in watchlist {
             let result = snapshot?.resultsByDate["\(item.date)|\(item.parkPreference.rawValue)"] ?? snapshot?.resultsByDate[item.date]
             let label: String
-            if verified, result?.verifiedAvailable == true {
+            if verified, result?.source == .verifiedSignedIn, result?.verifiedAvailable == true {
                 label = "Verified Available"
-            } else if verified {
+            } else if verified, result?.source == .verifiedSignedIn {
                 label = "Unavailable"
+            } else if verified {
+                label = "Unverified · no successful per-park response"
             } else {
                 label = "Public Calendar (Unverified)"
             }

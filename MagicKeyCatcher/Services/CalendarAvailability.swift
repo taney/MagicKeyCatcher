@@ -80,16 +80,30 @@ enum CalendarAvailability {
         }
     }
 
-    private static func label(for parks: Set<String>, preference: ParkPreference) -> ParkAvailabilityLabel {
+    static func label(for parks: Set<String>, preference: ParkPreference) -> ParkAvailabilityLabel {
         let dl = parks.contains(ParkPreference.disneylandPark.rawValue)
         let dca = parks.contains(ParkPreference.californiaAdventure.rawValue)
         switch preference {
-        case .disneylandPark: return .disneyland
-        case .californiaAdventure: return .californiaAdventure
+        case .disneylandPark:
+            return .disneyland
+        case .californiaAdventure:
+            return .californiaAdventure
         case .either:
             if dl && dca { return .both }
             if dca { return .californiaAdventure }
             return .disneyland
         }
+    }
+
+    /// Exact park key only. A Disneyland filter never reads the California Adventure result.
+    static func verifiedResult(
+        day: String,
+        park: ParkPreference,
+        results: [String: DateAvailabilityResult]
+    ) -> DateAvailabilityResult? {
+        if let exact = results["\(day)|\(park.rawValue)"], exact.source == .verifiedSignedIn, exact.parkPreference == park {
+            return exact
+        }
+        return nil
     }
 }

@@ -126,7 +126,10 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Diagnostics & Activity Log") {
+            Section("Diagnostics") {
+                Button("Copy debug log") {
+                    UIPasteboard.general.string = model.debugLogText()
+                }
                 Toggle("Verbose logging", isOn: Binding(
                     get: { model.activityLog.verboseEnabled },
                     set: { model.activityLog.verboseEnabled = $0 }

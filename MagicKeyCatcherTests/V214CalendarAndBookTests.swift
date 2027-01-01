@@ -101,7 +101,9 @@ final class V214CalendarAndBookTests: XCTestCase {
         )
         XCTAssertTrue(script.contains("shadowRoot"))
         XCTAssertTrue(script.contains("com-checkbox"))
-        XCTAssertTrue(script.contains("attempt < 40"))
+        XCTAssertTrue(script.contains("attempt < 16"))
+        XCTAssertTrue(script.contains("MAX_DEPTH"))
+        XCTAssertFalse(script.contains("querySelectorAll('*')"))
         XCTAssertTrue(script.contains("matchesPass"))
     }
 }

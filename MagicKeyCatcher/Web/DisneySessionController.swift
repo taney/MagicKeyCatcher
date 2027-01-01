@@ -12,6 +12,8 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var captureDiagnostics = "No scan yet"
     @Published private(set) var webViewEpoch = 0
     @Published private(set) var lastAvailabilityDiagnostic: AvailabilityDiagnostic?
+    /// Set by AppModel so Quick Book and web-process failures land in the copied debug log.
+    var diagnosticHandler: ((String) -> Void)?
     /// Incremented when a Disney web view's content process dies. Reset tests read this.
     private(set) var processTerminationCount = 0
 
@@ -298,11 +300,22 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     func fetchSignedInAvailability(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [PassCalendar] {
         if let availabilityFetchOverride {
-            return try await availabilityFetchOverride(passes, startDate, endDate)
+            let calendars = try await availabilityFetchOverride(passes, startDate, endDate)
+            lastAvailabilityDiagnostic = AvailabilityDiagnostic(
+                endpoint: "availability override",
+                status: 200,
+                tokenSource: .none,
+                date: startDate,
+                path: "/availability/api/v2/availabilities/",
+                responseBytes: calendars.count,
+                origin: "test"
+            )
+            return calendars
         }
         guard liveWebViews else { return [] }
         guard !passes.isEmpty else { return [] }
         prepareSession()
+        await ensureSessionOnDisneyOrigin()
         await waitForSessionDocument()
         await CookieSync.syncFromWebView()
 
@@ -318,6 +331,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         quickBookInFlight = true
         defer { quickBookInFlight = false }
         syncStatus = "Waiting for the party page…"
+        diagnosticHandler?("Quick Book start · date \(date) · passes \(visualIds.count)")
         ensureBrowserReady()
         await waitUntilBrowserSettled()
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
@@ -333,8 +347,10 @@ final class DisneySessionController: NSObject, ObservableObject {
             }
         } catch {
             raw = nil
+            diagnosticHandler?("Quick Book script error · \(error.localizedDescription)")
         }
         var result = Self.quickBookResult(raw)
+        logQuickBookSteps(raw)
         if !result.ok {
             // A slow party page can finish after the first pass. Try once more
             // before leaving the user on Create Your Party.
@@ -350,15 +366,32 @@ final class DisneySessionController: NSObject, ObservableObject {
                 }
                 result = Self.quickBookResult(raw)
             } catch {
+                diagnosticHandler?("Quick Book retry error · \(error.localizedDescription)")
                 result = (false, "Could not jump automatically. Select the passes on this page, then continue.")
             }
+            logQuickBookSteps(raw)
         }
         await captureVisibleBrowserState()
         if result.ok {
             syncStatus = "Jumped to \(date). Confirm the reservation on the Disney page."
+            diagnosticHandler?("Quick Book finished · jumped to \(date)")
         } else {
             // Stay on the party page. Do not reload or navigate again.
             syncStatus = result.message
+            diagnosticHandler?("Quick Book finished · \(result.message)")
+        }
+    }
+
+    private func logQuickBookSteps(_ raw: Any?) {
+        guard let text = raw as? String,
+              let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let steps = json["steps"] as? [String] ?? []
+        for step in steps.prefix(12) {
+            diagnosticHandler?("Quick Book step · \(step)")
+        }
+        if let stage = json["stage"] as? String {
+            diagnosticHandler?("Quick Book stage · \(stage)")
         }
     }
 
@@ -498,11 +531,22 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
 
         do {
-            return try await SignedInAvailabilityClient.shared.fetch(
+            let days = try await SignedInAvailabilityClient.shared.fetch(
                 passes: passes,
                 startDate: startDate,
                 endDate: endDate
             )
+            if let diagnostic = SignedInAvailabilityClient.shared.lastDiagnostic {
+                lastAvailabilityDiagnostic = diagnostic
+            }
+            guard VerifiedAvailabilityGate.accepts(status: SignedInAvailabilityClient.shared.lastDiagnostic?.status ?? 0, days: days) else {
+                throw AvailabilityCheckError(
+                    message: "Verified Pass Availability did not receive a per-park response.",
+                    authenticationFailure: false
+                )
+            }
+            diagnosticHandler?("Availability fallback · URLSession · HTTP \(SignedInAvailabilityClient.shared.lastDiagnostic?.status ?? 0) · days \(days.count)")
+            return days
         } catch {
             if let status = envelope?.status, status == 401 || status == 403 {
                 let endpoint = envelope?.endpoint ?? "availability"
@@ -510,6 +554,15 @@ final class DisneySessionController: NSObject, ObservableObject {
             }
             throw AvailabilityCheckError.wrap(error, endpoint: "signed-in availability")
         }
+    }
+
+    private func ensureSessionOnDisneyOrigin() async {
+        guard liveWebViews else { return }
+        let host = sessionWebView.url?.host ?? ""
+        if host == "disneyland.disney.go.com", !sessionWebView.isLoading { return }
+        diagnosticHandler?("Availability · session page host \(host.isEmpty ? "none" : host) · reloading Disney reservation origin")
+        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        await waitForSessionDocument()
     }
 
     private func fetchAvailabilityInWebView(passes: [MagicKeyPass], startDate: String, endDate: String) async -> (status: Int, body: String, endpoint: String)? {
@@ -533,6 +586,17 @@ final class DisneySessionController: NSObject, ObservableObject {
                 )
             }
         } catch {
+            lastAvailabilityDiagnostic = AvailabilityDiagnostic(
+                endpoint: "availability timeout via Disney session",
+                status: 0,
+                tokenSource: .none,
+                date: startDate,
+                path: webView.url?.path ?? "",
+                errorName: "ScriptTimeout",
+                responseBytes: 0,
+                origin: webView.url?.host ?? ""
+            )
+            diagnosticHandler?(lastAvailabilityDiagnostic?.redactedLogLine(appVersion: AppVersion.marketing, build: AppVersion.build) ?? "Availability script timed out")
             return (0, error.localizedDescription, "timeout")
         }
         let envelope = decodeEnvelope(raw)
@@ -542,8 +606,13 @@ final class DisneySessionController: NSObject, ObservableObject {
                 endpoint: "availability \(envelope.endpoint) via Disney session",
                 status: envelope.status,
                 tokenSource: source,
-                date: startDate
+                date: startDate,
+                path: envelope.path,
+                errorName: envelope.errorName,
+                responseBytes: envelope.bytes,
+                origin: envelope.origin
             )
+            diagnosticHandler?(lastAvailabilityDiagnostic?.redactedLogLine(appVersion: AppVersion.marketing, build: AppVersion.build) ?? "")
         }
         return envelope.map { ($0.status, $0.body, $0.endpoint) }
     }
@@ -553,7 +622,7 @@ final class DisneySessionController: NSObject, ObservableObject {
               envelope.status >= 200, envelope.status < 300,
               let data = envelope.body.data(using: .utf8),
               let days = try? AvailabilityParser.parse(data: data),
-              !days.isEmpty else {
+              VerifiedAvailabilityGate.accepts(status: envelope.status, days: days) else {
             return nil
         }
         return days
@@ -575,7 +644,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         await CookieSync.syncFromWebView()
     }
 
-    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String, endpoint: String, tokenSource: String, authorized: Bool)? {
+    private func decodeEnvelope(_ raw: Any?) -> (status: Int, body: String, endpoint: String, tokenSource: String, authorized: Bool, path: String, errorName: String, bytes: Int, origin: String)? {
         let text: String
         if let string = raw as? String {
             text = string
@@ -595,7 +664,11 @@ final class DisneySessionController: NSObject, ObservableObject {
         let endpoint = json["endpoint"] as? String ?? "availability"
         let tokenSource = json["tokenSource"] as? String ?? "none"
         let authorized = (json["authorized"] as? Bool) ?? false
-        return (status, body, endpoint, tokenSource, authorized)
+        let path = json["path"] as? String ?? ""
+        let errorName = json["errorName"] as? String ?? ""
+        let bytes = (json["bytes"] as? Int) ?? (json["bytes"] as? NSNumber)?.intValue ?? body.utf8.count
+        let origin = json["origin"] as? String ?? ""
+        return (status, body, endpoint, tokenSource, authorized, path, errorName, bytes, origin)
     }
 
     private func applyDetection(_ raw: Any?) {
@@ -735,6 +808,8 @@ extension DisneySessionController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         processTerminationCount += 1
+        let which = webView === storedBrowserWebView ? "browser" : (webView === storedSessionWebView ? "session" : "other")
+        diagnosticHandler?("WebContent process terminated · \(which) · count \(processTerminationCount) · quickBook \(quickBookInFlight)")
         guard !webViewsSuspended else { return }
         if webView === storedBrowserWebView {
             browserLoadInFlight = false
@@ -826,37 +901,35 @@ enum CookieSync {
 
 enum AvailabilityRequestFactory {
     static func v3Payload(passes: [MagicKeyPass], startDate: String, endDate: String) -> [String: Any] {
-        let products: [[String: Any]] = Dictionary(grouping: passes, by: { $0.sku.isEmpty ? $0.visualId : $0.sku })
+        let products: [[String: Any]] = Dictionary(grouping: passes.filter { !$0.sku.isEmpty }, by: \.sku)
             .map { sku, grouped in
                 ["sku": sku, "quantity": grouped.count]
             }
-        let items: [[String: Any]] = passes.map { pass in
-            [
-                "sku": pass.sku.isEmpty ? pass.visualId : pass.sku,
-                "visualId": pass.visualId,
-                "quantity": 1
-            ]
-        }
         return [
             "startDate": startDate,
             "endDate": endDate,
-            "enableNextYearPES": false,
             "products": products,
-            "visualIds": passes.map(\.visualId),
-            "items": items
+            "visualIds": passes.map(\.visualId)
         ]
     }
 
+    /// Disney's reservation page calls GET availability v2 with start-date, end-date,
+    /// sku or product-types, and visual-ids. The older availabilitiesStartDate /
+    /// visualIds query is rejected and is not what the signed-in page sends.
     static func v2Query(passes: [MagicKeyPass], startDate: String, endDate: String) -> String {
-        var parts: [String] = []
-        for pass in passes {
-            if !pass.sku.isEmpty {
-                parts.append("sku=\(pass.sku.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pass.sku)")
+        var parts = ["start-date=\(startDate)", "end-date=\(endDate)"]
+        let skus = Array(Set(passes.map(\.sku).filter { !$0.isEmpty })).sorted()
+        if skus.isEmpty {
+            let product = passes.compactMap { CalendarAvailability.productType(from: $0.passType) }.first ?? "imagine-key-pass"
+            parts.append("product-types=\(product)")
+        } else {
+            for sku in skus {
+                parts.append("sku=\(sku.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sku)")
             }
-            parts.append("visualIds=\(pass.visualId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pass.visualId)")
         }
-        parts.append("availabilitiesStartDate=\(startDate)")
-        parts.append("availabilitiesEndDate=\(endDate)")
+        for pass in passes {
+            parts.append("visual-ids=\(pass.visualId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pass.visualId)")
+        }
         return parts.joined(separator: "&")
     }
 }

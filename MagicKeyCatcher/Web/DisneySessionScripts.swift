@@ -278,74 +278,137 @@ enum DisneySessionScripts {
         """
         (async function() {
           const payload = \(payloadJSON);
-          const fetchWithTimeout = async (url, options) => {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 15000);
-            try {
-              return await fetch(url, Object.assign({}, options, { signal: controller.signal }));
-            } finally {
-              clearTimeout(timer);
-            }
+          const origin = String(location.origin || '');
+          const pathOf = (url) => {
+            try { return new URL(url, location.href).pathname; } catch (e) { return ''; }
           };
-          async function readClientToken() {
+          const request = (url, options) => new Promise((resolve) => {
+            const xhr = new XMLHttpRequest();
+            const timer = setTimeout(() => { try { xhr.abort(); } catch (e) {} }, 15000);
+            xhr.open(options.method || 'GET', url, true);
+            xhr.withCredentials = true;
+            const headers = options.headers || {};
+            Object.keys(headers).forEach((key) => { try { xhr.setRequestHeader(key, headers[key]); } catch (e) {} });
+            xhr.onload = () => {
+              clearTimeout(timer);
+              resolve({ status: xhr.status || 0, body: xhr.responseText || '', errorName: '' });
+            };
+            xhr.onerror = () => {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: 'XMLHttpRequestError' });
+            };
+            xhr.onabort = () => {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: 'AbortError' });
+            };
+            try { xhr.send(options.body || null); } catch (error) {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: (error && error.name) || 'SendError' });
+            }
+          });
+          function cookieValue(name) {
+            const parts = String(document.cookie || '').split(';');
+            for (let i = 0; i < parts.length; i++) {
+              const part = parts[i].trim();
+              if (part.indexOf(name + '=') === 0) return decodeURIComponent(part.slice(name.length + 1));
+            }
+            return '';
+          }
+          function tokenFromJwt(jwt) {
             try {
-              // get-client-token answers POST with HTTP 405; GET returns the token.
-              const response = await fetchWithTimeout('\(DisneyURLs.clientToken)', {
-                method: 'GET',
-                credentials: 'include',
-                headers: { 'Accept': 'application/json' }
-              });
-              const text = await response.text();
-              try {
-                const json = JSON.parse(text);
-                if (json && json.access_token) return String(json.access_token);
-              } catch (e) {}
+              const payload = jwt.split('.')[1] || '';
+              const padded = payload.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((payload.length + 3) % 4);
+              const json = JSON.parse(atob(padded));
+              const access = json && json.disney && json.disney.token && json.disney.token.access_token;
+              return access ? String(access) : '';
+            } catch (e) { return ''; }
+          }
+          function signedInToken() {
+            try {
+              const one = window.CMEUtil && (window.CMEUtil.oneIdToken || (window.CMEUtil$2 && window.CMEUtil$2.oneIdToken));
+              if (one && one.accessToken) return { token: String(one.accessToken), source: 'oneid' };
+            } catch (e) {}
+            const jwt = cookieValue('pep_jwt_token');
+            const fromCookie = jwt ? tokenFromJwt(jwt) : '';
+            if (fromCookie) return { token: fromCookie, source: 'session-cookie' };
+            return null;
+          }
+          async function readClientToken() {
+            const response = await request('\(DisneyURLs.clientToken)', {
+              method: 'GET',
+              headers: { 'Accept': 'application/json' }
+            });
+            // get-client-token answers POST with HTTP 405; this request stays GET.
+            try {
+              const json = JSON.parse(response.body || '');
+              if (json && json.access_token) return String(json.access_token);
             } catch (e) {}
             return '';
           }
-          const token = await readClientToken();
+          const signedIn = signedInToken();
+          const client = signedIn ? '' : await readClientToken();
+          const token = signedIn ? signedIn.token : client;
+          const tokenSource = signedIn ? signedIn.source : (client ? 'client-token' : 'none');
           function headers(extra) {
-            const value = Object.assign({ 'Accept': 'application/json' }, extra || {});
-            if (token) { value['Authorization'] = 'Bearer ' + token; }
+            const value = Object.assign({
+              'Accept': 'application/json',
+              'accept-language': 'en_US'
+            }, extra || {});
+            if (token) {
+              value['Authorization'] = 'BEARER ' + token;
+              value['x-conversation-id'] = token.slice(-20) + 'Tmkc';
+            }
             return value;
           }
-          async function postV3() {
-            const response = await fetchWithTimeout('\(DisneyURLs.availabilityV3)', {
+          function envelope(endpoint, url, response) {
+            return {
+              status: response.status || 0,
+              body: response.body || '',
+              endpoint: endpoint,
+              path: pathOf(url),
+              errorName: response.errorName || '',
+              bytes: (response.body || '').length,
+              origin: origin,
+              authorized: !!token,
+              tokenSource: tokenSource
+            };
+          }
+          if (origin !== '\(DisneyURLs.origin)') {
+            return JSON.stringify({
+              status: 0, body: '', endpoint: 'error', path: location.pathname || '',
+              errorName: 'WrongOrigin', bytes: 0, origin: origin,
+              authorized: !!token, tokenSource: tokenSource
+            });
+          }
+          const v3URL = '\(DisneyURLs.availabilityV3)';
+          const v2URL = '\(DisneyURLs.availabilityV2)?' + '\(v2Query)';
+          const hasSKU = !!(payload && payload.products && payload.products.length);
+          let last = null;
+          if (hasSKU) {
+            const v3 = await request(v3URL, {
               method: 'POST',
-              credentials: 'include',
               headers: headers({ 'Content-Type': 'application/json' }),
               body: JSON.stringify(payload)
             });
-            const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v3', authorized: !!token, tokenSource: token ? 'client-token' : 'none' };
-          }
-          async function getV2() {
-            const response = await fetchWithTimeout('\(DisneyURLs.availabilityV2)?\(v2Query)', {
-              method: 'GET',
-              credentials: 'include',
-              headers: headers()
-            });
-            const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v2', authorized: !!token, tokenSource: token ? 'client-token' : 'none' };
-          }
-          try {
-            const v3 = await postV3();
+            last = envelope('v3', v3URL, v3);
             if (v3.status >= 200 && v3.status < 300 && v3.body && v3.body[0] !== '<') {
-              return JSON.stringify(v3);
-            }
-            const v2 = await getV2();
-            if (v2.status >= 200 && v2.status < 300) {
-              return JSON.stringify(v2);
-            }
-            return JSON.stringify((v2.status === 401 || v2.status === 403) ? v2 : v3);
-          } catch (error) {
-            try {
-              const v2 = await getV2();
-              return JSON.stringify(v2);
-            } catch (fallbackError) {
-              return JSON.stringify({ status: 0, body: String(error), endpoint: 'error', authorized: !!token, tokenSource: token ? 'client-token' : 'none' });
+              return JSON.stringify(last);
             }
           }
+          const v2 = await request(v2URL, { method: 'GET', headers: headers() });
+          last = envelope('v2', v2URL, v2);
+          if (v2.status >= 200 && v2.status < 300) {
+            return JSON.stringify(last);
+          }
+          if (last && last.status === 0) {
+            last.endpoint = 'error';
+            last.errorName = last.errorName || 'NoResponse';
+          }
+          return JSON.stringify(last || {
+            status: 0, body: '', endpoint: 'error', path: pathOf(v2URL),
+            errorName: 'NoResponse', bytes: 0, origin: origin,
+            authorized: !!token, tokenSource: tokenSource
+          });
         })();
         """
     }
@@ -356,7 +419,7 @@ enum DisneySessionScripts {
           const selected = \(visualIdsJSON);
           const targetDate = '\(date)';
           const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-          const fail = (stage, message) => JSON.stringify({ ok: false, stage: stage, date: targetDate, message: message });
+          const fail = (stage, message) => finish({ ok: false, stage: stage, date: targetDate, message: message });
           function digits(value) { return String(value || '').replace(/\\D/g, ''); }
           function matchesPass(text, id) {
             if (!id) return false;
@@ -365,48 +428,61 @@ enum DisneySessionScripts {
             const tail = idDigits.length >= 4 ? idDigits.slice(-4) : '';
             return !!tail && text.indexOf(tail) !== -1;
           }
-          function roots() {
-            const found = [document];
-            const walk = (root) => {
-              const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-              nodes.forEach((node) => {
-                if (node.shadowRoot) {
-                  found.push(node.shadowRoot);
-                  walk(node.shadowRoot);
-                }
-              });
+          const steps = [];
+          const note = (step) => { steps.push(step); };
+          const MAX_NODES = 800;
+          const MAX_DEPTH = 6;
+          function collect(selector) {
+            const found = [];
+            const seen = [];
+            let visited = 0;
+            const walk = (root, depth) => {
+              if (!root || depth > MAX_DEPTH || visited >= MAX_NODES || found.length >= 24) return;
+              if (seen.indexOf(root) !== -1) return;
+              seen.push(root);
+              let nodes = [];
+              try { nodes = root.querySelectorAll ? Array.from(root.querySelectorAll(selector)) : []; } catch (e) { nodes = []; }
+              nodes.forEach((node) => { if (found.indexOf(node) === -1) found.push(node); });
+              const children = root.children ? Array.from(root.children) : [];
+              for (let i = 0; i < children.length && visited < MAX_NODES; i++) {
+                visited += 1;
+                const child = children[i];
+                if (child && child.shadowRoot) walk(child.shadowRoot, depth + 1);
+                else if (child && child.children && child.children.length) walk(child, depth);
+              }
             };
-            walk(document);
-            (window.__mkcClosedRoots || []).forEach((root) => { found.push(root); walk(root); });
+            walk(document, 0);
+            const closed = window.__mkcClosedRoots || [];
+            for (let i = 0; i < closed.length && i < 12; i++) walk(closed[i], 1);
+            note('collect ' + selector + ' found ' + found.length + ' visited ' + visited);
             return found;
           }
           function partyBoxes() {
-            const boxes = [];
-            roots().forEach((root) => {
-              root.querySelectorAll('input[type="checkbox"], [role="checkbox"], com-checkbox').forEach((box) => boxes.push(box));
-            });
-            return boxes;
+            return collect('input[type="checkbox"], [role="checkbox"], com-checkbox');
           }
           function checked(box) {
             return !!(box.checked || box.getAttribute('aria-checked') === 'true');
           }
           function rowText(box) {
-            const root = box.closest('label, li, article, section, div') || box.parentElement;
-            return ((root && root.innerText) || '') + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
+            const host = box.closest ? (box.closest('label, li, article, com-checkbox') || box.parentElement) : box.parentElement;
+            const own = (box.innerText || box.textContent || '').slice(0, 240);
+            const parent = (host && (host.innerText || host.textContent) || '').slice(0, 240);
+            return own + ' ' + parent + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
           }
           function calendarDay() {
-            for (const root of roots()) {
-              const day = root.querySelector('com-calendar-date[slot="' + targetDate + '"]');
-              if (day) return day;
-            }
-            return null;
+            const days = collect('com-calendar-date[slot="' + targetDate + '"]');
+            return days.length ? days[0] : null;
           }
+          const finish = (payload) => {
+            payload.steps = steps.slice(0, 30);
+            return JSON.stringify(payload);
+          };
           async function jumpToDate() {
             for (let attempt = 0; attempt < 16; attempt++) {
               const day = calendarDay();
               if (day) {
                 day.click();
-                return JSON.stringify({ ok: true, date: targetDate });
+                return finish({ ok: true, date: targetDate });
               }
               const nextMonth = document.querySelector('com-calendar-button#nextArrow, #nextArrow');
               if (nextMonth && attempt > 2 && attempt < 8) { nextMonth.click(); }
@@ -418,12 +494,12 @@ enum DisneySessionScripts {
           if (calendarDay()) { return await jumpToDate(); }
 
           let boxes = [];
-          for (let attempt = 0; attempt < 40; attempt++) {
+          for (let attempt = 0; attempt < 16; attempt++) {
             boxes = partyBoxes();
             const text = (document.body && document.body.innerText) || '';
             if (boxes.length && /create your party|magic key pass/i.test(text)) { break; }
             if (calendarDay()) { return await jumpToDate(); }
-            await sleep(400);
+            await sleep(500);
           }
           boxes = partyBoxes();
           if (!boxes.length) {
@@ -446,14 +522,10 @@ enum DisneySessionScripts {
             return fail('select', 'The selected passes did not stay checked. Tick them yourself, then continue.');
           }
 
-          let next = null;
-          roots().some((root) => {
-            next = Array.from(root.querySelectorAll('button, a, [role="button"], com-button')).find((el) => {
-              const label = (el.innerText || el.textContent || '').trim();
-              const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
-              return !disabled && /^(next|continue)$/i.test(label);
-            });
-            return !!next;
+          const next = collect('button, a, [role="button"], com-button').find((el) => {
+            const label = (el.innerText || el.textContent || '').trim().slice(0, 40);
+            const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+            return !disabled && /^(next|continue)$/i.test(label);
           });
           if (!next) {
             return fail('party', 'Passes are selected. Tap Next on the Disney page to choose the date.');

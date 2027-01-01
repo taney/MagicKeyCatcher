@@ -72,6 +72,7 @@ enum CheckTimeouts {
 
 enum TokenSource: String, Equatable {
     case sessionCookie = "session-cookie"
+    case oneID = "oneid"
     case clientToken = "client-token"
     case override = "override"
     case none = "none"
@@ -82,10 +83,28 @@ struct AvailabilityDiagnostic: Equatable {
     var status: Int
     var tokenSource: TokenSource
     var date: String?
+    var path: String = ""
+    var errorName: String = ""
+    var responseBytes: Int = 0
+    var origin: String = ""
 
     func redactedLogLine(appVersion: String, build: String) -> String {
         let day = date ?? "n/a"
-        return "Availability diagnostic · endpoint \(endpoint) · HTTP \(status) · tokenSource \(tokenSource.rawValue) · app \(appVersion) (\(build)) · date \(day)"
+        let pathText = path.isEmpty ? "n/a" : path
+        let errorText = errorName.isEmpty ? "none" : errorName
+        let originText = origin.isEmpty ? "n/a" : origin
+        return "Availability diagnostic · endpoint \(endpoint) · path \(pathText) · HTTP \(status) · error \(errorText) · bytes \(responseBytes) · origin \(originText) · tokenSource \(tokenSource.rawValue) · app \(appVersion) (\(build)) · date \(day)"
+    }
+}
+
+enum VerifiedAvailabilityGate {
+    /// A date is verified only after a real 2xx body that names Disneyland or California Adventure.
+    static func accepts(status: Int, days: [DayAvailability]) -> Bool {
+        guard (200..<300).contains(status), !days.isEmpty else { return false }
+        return days.contains { day in
+            day.parks[ParkPreference.disneylandPark.rawValue] != nil
+                || day.parks[ParkPreference.californiaAdventure.rawValue] != nil
+        }
     }
 }
 

@@ -42,12 +42,19 @@ struct CalendarWatchlistView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 SignInBanner()
-                Picker("Park", selection: $park) {
+                HStack(spacing: 8) {
                     ForEach(ParkPreference.allCases) { preference in
-                        Text(preference.shortName).tag(preference)
+                        Button(preference.shortName) {
+                            park = preference
+                            model.noteCalendarFilter(preference)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(park == preference ? model.parkTheme.accent : Color.secondary)
+                        .accessibilityAddTraits(park == preference ? .isSelected : [])
                     }
                 }
-                .pickerStyle(.segmented)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Park filter")
 
                 monthHeader
                 weekdayHeader
@@ -195,7 +202,7 @@ struct CalendarWatchlistView: View {
                     Text(String(day.suffix(2)).replacingOccurrences(of: "^0", with: "", options: .regularExpression))
                         .font(.subheadline.weight(.semibold))
                         .strikethrough(kind == .blockedOut)
-                    Text(tileCaption(kind))
+                    Text(tileCaption(kind, filter: park))
                         .font(.system(size: 8, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -248,14 +255,7 @@ struct CalendarWatchlistView: View {
     }
 
     private func verifiedResult(for day: String) -> DateAvailabilityResult? {
-        if let exact = model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"], exact.source == .verifiedSignedIn {
-            return exact
-        }
-        // Older snapshots may only contain the Either result. Use it when it
-        // names the park the current filter is showing.
-        return model.snapshot?.resultsByDate.values.first {
-            $0.date == day && $0.source == .verifiedSignedIn && ($0.parkPreference == park || $0.parkPreference == .either)
-        }
+        CalendarAvailability.verifiedResult(day: day, park: park, results: model.snapshot?.resultsByDate ?? [:])
     }
 
     private func dayKind(for day: String) -> CalendarDayKind {
@@ -268,9 +268,17 @@ struct CalendarWatchlistView: View {
         )
     }
 
-    private func tileCaption(_ kind: CalendarDayKind) -> String {
+    private func caption(for parks: ParkAvailabilityLabel, filter: ParkPreference) -> String {
+        switch filter {
+        case .disneylandPark: return "DL"
+        case .californiaAdventure: return "DCA"
+        case .either: return parks.rawValue
+        }
+    }
+
+    private func tileCaption(_ kind: CalendarDayKind, filter: ParkPreference) -> String {
         switch kind {
-        case .available(let parks): return parks.rawValue
+        case .available(let parks): return caption(for: parks, filter: filter)
         case .soldOut: return "Sold out"
         case .blockedOut: return "Blocked"
         case .past: return "Past"
@@ -290,7 +298,7 @@ struct CalendarWatchlistView: View {
 
     private func detailTitle(for day: String) -> String {
         switch dayKind(for: day) {
-        case .available(let parks): return "Available · \(parks.rawValue)"
+        case .available(let parks): return "Available · \(caption(for: parks, filter: park))"
         case .soldOut: return "Sold Out"
         case .blockedOut: return "Blocked out"
         case .past: return "Past date"

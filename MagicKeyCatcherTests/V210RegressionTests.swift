@@ -122,8 +122,10 @@ final class V210RegressionTests: XCTestCase {
         let products = payload["products"] as? [[String: Any]]
         XCTAssertEqual(products?.first?["quantity"] as? Int, 4)
         let query = AvailabilityRequestFactory.v2Query(passes: passes, startDate: "2027-01-04", endDate: "2027-01-04")
-        XCTAssertTrue(query.contains("visualIds=pass-a"))
-        XCTAssertTrue(query.contains("visualIds=pass-d"))
+        XCTAssertTrue(query.contains("visual-ids=pass-a"))
+        XCTAssertTrue(query.contains("visual-ids=pass-d"))
+        XCTAssertTrue(query.contains("start-date=2027-01-04"))
+        XCTAssertFalse(query.contains("availabilitiesStartDate"))
     }
 
     func testEitherParkRequiresOneCommonParkForTheWholeParty() {
@@ -279,6 +281,8 @@ final class V210RegressionTests: XCTestCase {
         XCTAssertTrue(line.contains("endpoint availability v2 via Disney session"))
         XCTAssertTrue(line.contains("HTTP 401"))
         XCTAssertTrue(line.contains("tokenSource client-token"))
+        XCTAssertTrue(line.contains("path n/a"))
+        XCTAssertTrue(line.contains("bytes 0"))
         XCTAssertTrue(line.contains("app 2.1.0 (29)"))
         XCTAssertTrue(line.contains("date 2027-01-04"))
         XCTAssertFalse(line.localizedCaseInsensitiveContains("bearer"))
