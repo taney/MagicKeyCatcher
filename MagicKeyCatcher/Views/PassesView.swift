@@ -157,11 +157,14 @@ struct DisneyBrowserSheet: View {
                     }
                 }
                 .task(id: bookingDate ?? "session") {
+                    let generation = model.currentQuickBookGeneration
                     session.setBrowserVisible(true)
                     session.ensureBrowserReady()
                     await session.waitUntilBrowserSettled()
+                    guard !Task.isCancelled, model.quickBookStillPresented(generation: generation) || bookingDate == nil else { return }
                     await session.captureVisibleBrowserState()
                     if let bookingDate {
+                        guard !Task.isCancelled, model.quickBookStillPresented(generation: generation) else { return }
                         await session.runQuickBook(
                             visualIds: model.selectedPasses.map(\.visualId),
                             date: bookingDate

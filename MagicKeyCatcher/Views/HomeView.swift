@@ -213,7 +213,7 @@ struct WatchlistRow: View {
                     .foregroundStyle(model.parkTheme.soldOut)
             }
             HStack {
-                if result?.verifiedAvailable == true {
+                if model.canOfferBook(date: item.date, park: item.parkPreference, result: result) {
                     Button("Book") {
                         model.presentBrowser(bookingDate: item.date)
                     }

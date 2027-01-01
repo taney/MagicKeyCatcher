@@ -112,7 +112,7 @@ struct CalendarWatchlistView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(dayKind(for: selected) == .blockedOut)
-                    if result?.verifiedAvailable == true {
+                    if model.canOfferBook(date: selected, park: park, result: result) {
                         Button("Book") {
                             model.presentBrowser(bookingDate: selected)
                         }
@@ -238,7 +238,7 @@ struct CalendarWatchlistView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(dayKind(for: selected) == .blockedOut)
-                if result?.verifiedAvailable == true {
+                if model.canOfferBook(date: selected, park: park, result: result) {
                     Button("Book") {
                         model.presentBrowser(bookingDate: selected)
                     }

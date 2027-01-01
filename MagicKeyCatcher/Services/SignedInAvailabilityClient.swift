@@ -247,6 +247,10 @@ final class PublicCalendarClient {
         memoryCache[productType]
     }
 
+    func clearMemoryCache() {
+        memoryCache.removeAll()
+    }
+
     func store(_ days: [DayAvailability], productType: String) {
         memoryCache[productType] = days
     }

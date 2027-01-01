@@ -38,7 +38,7 @@ enum CalendarAvailability {
             return .blockedOut
         }
 
-        if let verified, verified.source == .verifiedSignedIn {
+        if let verified, verified.source == .verifiedSignedIn, !verified.isStale {
             let parkOpen: Bool
             if preference == .either || verified.parkPreference == preference {
                 parkOpen = verified.verifiedAvailable
@@ -98,6 +98,22 @@ enum CalendarAvailability {
             if dca { return .californiaAdventure }
             return .disneyland
         }
+    }
+
+    /// Book stays hidden for a stale result, a blocked day, or a date the party cannot reserve.
+    static func canBook(
+        date: String,
+        day: DayAvailability?,
+        preference: ParkPreference,
+        result: DateAvailabilityResult?
+    ) -> Bool {
+        guard let result, result.source == .verifiedSignedIn, result.verifiedAvailable, !result.isStale else {
+            return false
+        }
+        guard let day else { return true }
+        let kind = kind(date: date, day: day, preference: preference, verified: result, loading: false)
+        if case .available = kind { return true }
+        return false
     }
 
     /// Exact park key only. A Disneyland filter never reads the California Adventure result.

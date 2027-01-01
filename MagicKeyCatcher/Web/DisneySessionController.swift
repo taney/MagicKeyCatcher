@@ -36,6 +36,9 @@ final class DisneySessionController: NSObject, ObservableObject {
     private var browserProcessReloads = 0
     private var browserLoadInFlight = false
     private var quickBookInFlight = false
+    private var quickBookGeneration = 0
+    /// After a reset, the browser must open the Disney login page, not select-party.
+    private(set) var expectsFreshSignIn = false
     private var browserCaptureScheduled = false
     private var webViewsSuspended = false
     private var resetPlaceholderWebView: WKWebView?
@@ -113,15 +116,16 @@ final class DisneySessionController: NSObject, ObservableObject {
     /// as a side effect of login, cookie, pass, or calendar capture.
     func ensureBrowserReady() {
         guard liveWebViews else { return }
+        let target = expectsFreshSignIn || loginRequired ? DisneyURLs.login : DisneyURLs.selectParty
         guard BrowserNavigationPolicy.shouldStartAutomaticLoad(
             currentURL: browserWebView.url,
-            targetURL: DisneyURLs.selectParty,
+            targetURL: target,
             isLoading: browserWebView.isLoading || browserLoadInFlight,
             attempts: browserAutomaticLoads
         ) else { return }
         browserAutomaticLoads += 1
         browserLoadInFlight = true
-        browserWebView.load(URLRequest(url: DisneyURLs.selectParty))
+        browserWebView.load(URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
     /// Waits until the visible Disney document has finished loading and the SPA
@@ -148,10 +152,12 @@ final class DisneySessionController: NSObject, ObservableObject {
         isSignedIn = false
         loginRequired = true
         lastCaptureError = nil
-        lastPageURL = DisneyURLs.selectParty.absoluteString
+        lastPageURL = DisneyURLs.login.absoluteString
         lastAvailabilityDiagnostic = nil
         captureDiagnostics = "Session cleared"
         syncStatus = "Sign in to sync passes"
+        expectsFreshSignIn = true
+        cancelQuickBook()
 
         // Offline tests inject a fake resetter. Without one, they must not touch
         // the process-wide WebKit store.
@@ -231,7 +237,21 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         HTTPCookieStorage.shared.removeCookies(since: .distantPast)
         URLCache.shared.removeAllCachedResponses()
+        URLCache.shared.diskCapacity = URLCache.shared.diskCapacity
+        let credentials = URLCredentialStorage.shared
+        for (space, values) in credentials.allCredentials {
+            for credential in values.values {
+                credentials.remove(credential, for: space)
+            }
+        }
         SignedInAvailabilityClient.shared.clearCachedSession()
+        PublicCalendarClient.shared.clearMemoryCache()
+    }
+
+    /// Stops an in-flight Quick Book so a late jump cannot reopen the sheet.
+    func cancelQuickBook() {
+        quickBookGeneration += 1
+        quickBookInFlight = false
     }
 
     private func tearDownWebViews() {
@@ -305,7 +325,17 @@ final class DisneySessionController: NSObject, ObservableObject {
             await scan(browserWebView)
             return
         }
-        if sessionWebView.url == nil || loginRequired {
+        if loginRequired || expectsFreshSignIn {
+            // Reloading select-party here signs a leftover Disney session back in.
+            let onLogin = sessionWebView.url?.path.contains("/login") == true
+            if !onLogin && !sessionWebView.isLoading {
+                sessionWebView.load(URLRequest(url: DisneyURLs.login, cachePolicy: .reloadIgnoringLocalCacheData))
+            }
+            await waitForSessionDocument()
+            await scan(sessionWebView)
+            return
+        }
+        if sessionWebView.url == nil {
             if !sessionWebView.isLoading {
                 sessionWebView.load(URLRequest(url: DisneyURLs.selectParty))
             }
@@ -363,11 +393,20 @@ final class DisneySessionController: NSObject, ObservableObject {
         guard liveWebViews else { return }
         guard !quickBookInFlight else { return }
         quickBookInFlight = true
-        defer { quickBookInFlight = false }
+        let generation = quickBookGeneration
+        defer {
+            if generation == quickBookGeneration {
+                quickBookInFlight = false
+            }
+        }
         syncStatus = "Waiting for the party page…"
         diagnosticHandler?("Quick Book start · date \(date) · passes \(visualIds.count)")
         ensureBrowserReady()
         await waitUntilBrowserSettled()
+        guard generation == quickBookGeneration, !Task.isCancelled else {
+            diagnosticHandler?("Quick Book cancelled · sheet closed")
+            return
+        }
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
         var raw: Any?
         do {
@@ -382,6 +421,10 @@ final class DisneySessionController: NSObject, ObservableObject {
         } catch {
             raw = nil
             diagnosticHandler?("Quick Book script error · \(error.localizedDescription)")
+        }
+        guard generation == quickBookGeneration, !Task.isCancelled else {
+            diagnosticHandler?("Quick Book cancelled · sheet closed")
+            return
         }
         var result = Self.quickBookResult(raw)
         logQuickBookSteps(raw)
@@ -405,7 +448,12 @@ final class DisneySessionController: NSObject, ObservableObject {
             }
             logQuickBookSteps(raw)
         }
+        guard generation == quickBookGeneration, !Task.isCancelled else {
+            diagnosticHandler?("Quick Book cancelled · sheet closed")
+            return
+        }
         await captureVisibleBrowserState()
+        guard generation == quickBookGeneration else { return }
         if result.ok {
             syncStatus = "Jumped to \(date). Confirm the reservation on the Disney page."
             diagnosticHandler?("Quick Book finished · jumped to \(date)")
@@ -509,12 +557,17 @@ final class DisneySessionController: NSObject, ObservableObject {
             if loginPage && detectedPasses.isEmpty {
                 isSignedIn = false
                 loginRequired = true
+            } else if expectsFreshSignIn && detectedPasses.isEmpty {
+                // A reset stays signed out until the login page produces a new session.
+                isSignedIn = false
+                loginRequired = true
             } else if !detectedPasses.isEmpty || isSignedIn || !pageLooksLikeLogin(webView.url) {
                 // A failed background scan must not sign the user out while the
                 // Disney document is still the reservation flow.
                 if !detectedPasses.isEmpty || isSignedIn {
                     isSignedIn = true
                     loginRequired = false
+                    expectsFreshSignIn = false
                 }
             }
             lastCaptureError = nil
@@ -548,6 +601,7 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         if !isSignedIn { isSignedIn = true }
         if loginRequired { loginRequired = false }
+        expectsFreshSignIn = false
     }
 
     private func fetchAvailability(for passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -924,21 +978,13 @@ enum ProcessMemory {
 enum CookieSync {
     @MainActor
     static func syncFromWebView() async {
-        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            DisneyWebsiteData.activeStore().httpCookieStore.getAllCookies { cookies in
-                continuation.resume(returning: cookies)
-            }
-        }
+        let cookies = await DisneyWebsiteData.allCookies(in: DisneyWebsiteData.activeStore())
         cookies.forEach { HTTPCookieStorage.shared.setCookie($0) }
     }
 
     @MainActor
     static func hasSignedInDisneyCookie() async -> Bool {
-        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            DisneyWebsiteData.activeStore().httpCookieStore.getAllCookies { cookies in
-                continuation.resume(returning: cookies)
-            }
-        }
+        let cookies = await DisneyWebsiteData.allCookies(in: DisneyWebsiteData.activeStore())
         return PassCaptureParser.cookieIndicatesSignedIn(
             cookies.map { (name: $0.name, domain: $0.domain, value: $0.value) }
         )

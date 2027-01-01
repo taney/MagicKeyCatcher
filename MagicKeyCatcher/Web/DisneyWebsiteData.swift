@@ -117,36 +117,21 @@ enum DisneyWebsiteData {
     }
 
     static func removeStore(identifier: UUID) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        _ = await awaitCallback(seconds: 6, fallback: false) { finish in
             WKWebsiteDataStore.remove(forIdentifier: identifier) { _ in
-                continuation.resume()
+                finish(true)
             }
         }
     }
 
     static func wipe(_ store: WKWebsiteDataStore) async {
-        let finished = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { @MainActor in
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
-                        continuation.resume()
-                    }
-                }
-                return true
+        _ = await awaitCallback(seconds: 8, fallback: false) { finish in
+            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+                finish(true)
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
-        if !finished {
-            // The caller logs the timeout through the cookie count that follows.
         }
         let cookies = await allCookies(in: store)
-        for cookie in cookies where isDisneyCookie(cookie) || true {
+        for cookie in cookies {
             await delete(cookie, from: store)
         }
         // A second pass catches cookies the first removal reported before the store settled.
@@ -156,20 +141,33 @@ enum DisneyWebsiteData {
         }
     }
 
+    /// Resumes once. A WebKit callback that never arrives must not hang reset,
+    /// and a late callback must not resume the same continuation twice.
+    static func awaitCallback<T>(seconds: Double, fallback: T, start: (@escaping (T) -> Void) -> Void) async -> T {
+        let box = CallbackBox<T>()
+        return await withCheckedContinuation { continuation in
+            box.attach(continuation)
+            start { value in box.resume(value) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                box.resume(fallback)
+            }
+        }
+    }
+
     static func isDisneyCookie(_ cookie: HTTPCookie) -> Bool {
         let domain = cookie.domain.lowercased()
         return domain.contains("disney") || domain.contains("go.com")
     }
 
     static func allCookies(in store: WKWebsiteDataStore) async -> [HTTPCookie] {
-        await withCheckedContinuation { continuation in
-            store.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
+        await awaitCallback(seconds: 4, fallback: []) { finish in
+            store.httpCookieStore.getAllCookies { finish($0) }
         }
     }
 
     static func delete(_ cookie: HTTPCookie, from store: WKWebsiteDataStore) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            store.httpCookieStore.delete(cookie) { continuation.resume() }
+        _ = await awaitCallback(seconds: 4, fallback: false) { finish in
+            store.httpCookieStore.delete(cookie) { finish(true) }
         }
     }
 
@@ -181,11 +179,26 @@ enum DisneyWebsiteData {
     }
 
     static func cookieNames() async -> [String] {
-        let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            Task { @MainActor in
-                activeStore().httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
-            }
-        }
-        return cookies.map(\.name)
+        await allCookies(in: activeStore()).map(\.name)
+    }
+}
+
+/// One-shot continuation. Timeout and the WebKit callback can race.
+private final class CallbackBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+
+    func attach(_ continuation: CheckedContinuation<T, Never>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(_ value: T) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
     }
 }

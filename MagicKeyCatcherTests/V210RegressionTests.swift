@@ -53,6 +53,7 @@ final class V210RegressionTests: XCTestCase {
         XCTAssertEqual(Set(model.settings.selectedVisualIds), Set(["pass-a", "pass-b", "pass-c"]))
         XCTAssertFalse(model.settings.selectAllPasses)
 
+        model.presentBrowser()
         signInWithPasses(model)
         XCTAssertEqual(model.selectedPasses.map(\.visualId).sorted(), ["pass-a", "pass-b", "pass-c"])
         XCTAssertEqual(model.passes.first { $0.visualId == "pass-d" }?.isSelected, false)

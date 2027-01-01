@@ -63,6 +63,9 @@ final class AppModel: ObservableObject {
     @Published var lastCheckDetail: String?
     @Published var isClearingSession = false
     @Published var sessionResetMessage: String?
+    /// After reset, verified checks stay paused until a new Disney sign-in succeeds.
+    @Published private(set) var awaitingSignInAfterReset = false
+    private var quickBookDismissGeneration = 0
     private var browserGate = BrowserPresentationGate()
 
     let session: DisneySessionController
@@ -151,6 +154,16 @@ final class AppModel: ObservableObject {
         browserPresentationRequest += 1
     }
 
+    /// Book is offered only for a fresh verified result on a day that is not blocked.
+    func canOfferBook(date: String, park: ParkPreference, result: DateAvailabilityResult?) -> Bool {
+        CalendarAvailability.canBook(
+            date: date,
+            day: calendarDay(for: date),
+            preference: park,
+            result: result
+        )
+    }
+
     /// Opens the Disney session browser so the user can inspect the session or sign in again.
     func openDisneySession() {
         presentBrowser()
@@ -159,6 +172,9 @@ final class AppModel: ObservableObject {
     func dismissBrowserFromUser() {
         browserGate.userDidClose()
         isBrowserPresented = false
+        bookingDate = nil
+        quickBookDismissGeneration += 1
+        session.cancelQuickBook()
         session.setBrowserVisible(false)
     }
 
@@ -179,6 +195,7 @@ final class AppModel: ObservableObject {
             return
         }
         bookingDate = nil
+        session.cancelQuickBook()
         session.setBrowserVisible(false)
         isBrowserPresented = false
         preserveWatchlistAcrossBrowser()
@@ -191,6 +208,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// True while the Quick Book sheet that started this jump is still the one on screen.
+    func quickBookStillPresented(generation: Int) -> Bool {
+        isBrowserPresented && generation == quickBookDismissGeneration && bookingDate != nil
+    }
+
+    var currentQuickBookGeneration: Int { quickBookDismissGeneration }
+
     var selectedPasses: [MagicKeyPass] {
         passes.filter(\.isSelected)
     }
@@ -198,6 +222,7 @@ final class AppModel: ObservableObject {
     /// Cookie/party presence. A 401 from the availability API is tracked separately
     /// so the UI does not keep saying Session active after Disney rejected the check.
     var hasActiveDisneySession: Bool {
+        if awaitingSignInAfterReset { return false }
         if availabilityAuthRejected { return false }
         if session.loginRequired && passes.isEmpty && session.detectedPasses.isEmpty {
             return false
@@ -261,10 +286,11 @@ final class AppModel: ObservableObject {
 
     func finishBrowserSession() async {
         preserveWatchlistAcrossBrowser()
+        // Close first. A capture that finishes later must not reopen Quick Book.
+        dismissBrowserFromUser()
         await session.captureVisibleBrowserState()
         mergeDetectedPasses()
         preserveWatchlistAcrossBrowser()
-        dismissBrowserFromUser()
         await refresh(reason: "browser-dismissed")
         preserveWatchlistAcrossBrowser()
     }
@@ -308,6 +334,7 @@ final class AppModel: ObservableObject {
         switch phase {
         case .active:
             guard !isClearingSession else { return }
+            guard !awaitingSignInAfterReset else { return }
             startForegroundPolling()
             Task { await refresh(reason: "foreground") }
         case .background:
@@ -389,6 +416,16 @@ final class AppModel: ObservableObject {
     }
 
     func mergeDetectedPasses() {
+        if awaitingSignInAfterReset {
+            // A leftover page scan must not put the old party back after reset.
+            // Accept passes only after the fresh sign-in sheet is open.
+            guard isBrowserPresented, !session.detectedPasses.isEmpty else { return }
+            awaitingSignInAfterReset = false
+            activityLog.record("Reset · new Disney sign-in detected")
+            if session.liveWebViews {
+                restartForegroundPolling()
+            }
+        }
         let collapsedStored = PassCaptureParser.deduplicated(passes)
         if collapsedStored != passes {
             passes = collapsedStored
@@ -518,6 +555,10 @@ final class AppModel: ObservableObject {
             activityLog.record("Skipped poll · reset in progress")
             return
         }
+        if awaitingSignInAfterReset {
+            activityLog.record("Skipped poll · sign in required after reset")
+            return
+        }
         if isBrowserPresented && !DisneyBrowserModalPresenter.Coordinator.isBrowserOnScreen() {
             // The browser flag was left set although no sheet is on screen.
             activityLog.record("Cleared a stale Disney browser flag before \(reason)")
@@ -549,6 +590,10 @@ final class AppModel: ObservableObject {
         }
         if isClearingSession {
             activityLog.record("Skipped poll · reset in progress")
+            return
+        }
+        if awaitingSignInAfterReset {
+            activityLog.record("Skipped poll · sign in required after reset")
             return
         }
         if isBrowserPresented && reason != "browser-dismissed" {
@@ -778,23 +823,15 @@ final class AppModel: ObservableObject {
         guard !isClearingSession else { return }
         isClearingSession = true
         defer { isClearingSession = false }
-        // Cancel in-flight checks before any await. A cookie count must not let
-        // a check that started before reset write a verified result afterward.
+        // Stop the watch loop and drop signed-in state before any WebKit await.
+        // A cookie count that hangs must not leave the old session on screen.
         checkGeneration += 1
         pollTask?.cancel()
         pollTask = nil
-        let cookiesBefore = await session.cookieNamesForTesting().count
-        activityLog.record("Clear Cookies & Reset Session requested · cookies before \(cookiesBefore)")
+        pollLoopID = UUID()
+        awaitingSignInAfterReset = true
         isRefreshing = false
         availabilityAuthRejected = false
-        persistPasses()
-        if isBrowserPresented {
-            dismissBrowserFromUser()
-            bookingDate = nil
-            // Let the sheet leave the hierarchy before the web views are retired.
-            try? await Task.sleep(nanoseconds: 400_000_000)
-        }
-        await session.clearWebsiteDataAndReset()
         passes = []
         store.savePasses(passes)
         snapshot = nil
@@ -803,27 +840,51 @@ final class AppModel: ObservableObject {
         lastCheckOutcome = .notChecked
         lastCheckDetail = nil
         lastCheckAt = nil
+        nextPollAt = nil
         store.clearLastCheck()
         statusMessage = "Disney session cleared. Sign in to verify pass availability."
         pollDetail = "Session cleared · sign in required"
         sessionResetMessage = "Cookies and session cleared. Sign in to Disney again."
+        session.cancelQuickBook()
+        if isBrowserPresented {
+            dismissBrowserFromUser()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        let cookiesBefore = await session.cookieNamesForTesting().count
+        activityLog.record("Clear Cookies & Reset Session requested · cookies before \(cookiesBefore)")
+        await session.clearWebsiteDataAndReset()
+        // Detection that raced the wipe must not restore the old party.
+        passes = []
+        store.savePasses(passes)
+        snapshot = nil
+        lastCheckOutcome = .notChecked
+        lastCheckDetail = nil
         for index in watchlist.indices {
             watchlist[index].lastResultStale = watchlist[index].lastCheckedAt != nil
         }
         store.saveWatchlist(watchlist)
         let cookiesAfter = await session.cookieNamesForTesting().count
         activityLog.record("Reset · cookies after wipe · \(cookiesAfter)")
-        if cookiesAfter > 0 || session.isSignedIn || !session.detectedPasses.isEmpty {
+        if cookiesAfter > 0 || session.isSignedIn || !session.detectedPasses.isEmpty || !passes.isEmpty {
             activityLog.record("Reset error · session still present · cookies \(cookiesAfter) · signedIn \(session.isSignedIn) · passes \(session.detectedPasses.count)")
+        } else {
+            activityLog.record("Reset · signed out · passes 0")
         }
         activityLog.record("Reset complete")
-        if session.liveWebViews {
-            restartForegroundPolling()
-        }
+        // Do not resume polling until a new sign-in succeeds.
         if openSignIn {
             try? await Task.sleep(nanoseconds: 300_000_000)
             presentBrowser()
             activityLog.record("Reset · presenting fresh Disney sign-in")
+            let request = browserPresentationRequest
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                guard let self, self.awaitingSignInAfterReset else { return }
+                if !self.isBrowserPresented || !DisneyBrowserModalPresenter.Coordinator.isBrowserOnScreen() {
+                    self.presentBrowser()
+                    self.activityLog.record("Reset · retried fresh Disney sign-in · request \(request)")
+                }
+            }
         }
     }
 
@@ -968,6 +1029,7 @@ final class AppModel: ObservableObject {
     }
 
     private func startForegroundPolling() {
+        if awaitingSignInAfterReset || isClearingSession { return }
         if pollTask != nil { return }
         let loopID = UUID()
         pollLoopID = loopID
