@@ -769,9 +769,11 @@ final class AppModel: ObservableObject {
         guard !isClearingSession else { return }
         isClearingSession = true
         defer { isClearingSession = false }
+        // Cancel in-flight checks before any await. A cookie count must not let
+        // a check that started before reset write a verified result afterward.
+        checkGeneration += 1
         let cookiesBefore = await session.cookieNamesForTesting().count
         activityLog.record("Clear Cookies & Reset Session requested · cookies before \(cookiesBefore)")
-        checkGeneration += 1
         isRefreshing = false
         availabilityAuthRejected = false
         persistPasses()
