@@ -77,7 +77,7 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("Clearing cookies signs you out of Disney inside MagicKeyCatcher and removes synced passes so you can sign in fresh.")
+                Text("Clearing cookies signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist and pass selection are kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -126,7 +126,10 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Diagnostics & Activity Log") {
+            Section("Diagnostics") {
+                Button("Copy debug log") {
+                    UIPasteboard.general.string = model.debugLogText()
+                }
                 Toggle("Verbose logging", isOn: Binding(
                     get: { model.activityLog.verboseEnabled },
                     set: { model.activityLog.verboseEnabled = $0 }

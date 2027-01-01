@@ -4,9 +4,25 @@ final class SignedInAvailabilityClient {
     static let shared = SignedInAvailabilityClient()
 
     private let session: URLSession
+    private(set) var lastTokenSource: TokenSource = .none
+    private(set) var lastDiagnostic: AvailabilityDiagnostic?
 
-    init(session: URLSession = .shared) {
-        self.session = session
+    func clearCachedSession() {
+        lastTokenSource = .none
+        lastDiagnostic = nil
+    }
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = CheckTimeouts.networkRequest
+            configuration.timeoutIntervalForResource = CheckTimeouts.networkResource
+            configuration.httpCookieStorage = HTTPCookieStorage.shared
+            configuration.httpShouldSetCookies = true
+            self.session = URLSession(configuration: configuration)
+        }
     }
 
     func fetch(passes: [MagicKeyPass], startDate: String, endDate: String) async throws -> [DayAvailability] {
@@ -41,14 +57,28 @@ final class SignedInAvailabilityClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("en_US", forHTTPHeaderField: "accept-language")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = try JSONSerialization.data(withJSONObject: AvailabilityRequestFactory.v3Payload(passes: passes, startDate: startDate, endDate: endDate))
         if let token = await bearer(override: bearerOverride) {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("BEARER \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(token.suffix(20)) + "Tmkc", forHTTPHeaderField: "x-conversation-id")
         }
+        request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v3")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        lastDiagnostic = AvailabilityDiagnostic(
+            endpoint: "availability v3 via URLSession",
+            status: status,
+            tokenSource: lastTokenSource,
+            date: startDate,
+            path: "/availability/api/v3/availabilities",
+            errorName: "",
+            responseBytes: data.count,
+            origin: "URLSession"
+        )
         try Self.validate(response: response, data: data, endpoint: "availability v3")
         return try AvailabilityParser.parse(data: data)
     }
@@ -58,12 +88,27 @@ final class SignedInAvailabilityClient {
         guard let url = URL(string: DisneyURLs.availabilityV2 + "?" + query) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("en_US", forHTTPHeaderField: "accept-language")
         request.setValue(DisneyURLs.origin, forHTTPHeaderField: "Origin")
+        request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         if let token = await bearer(override: bearerOverride) {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("BEARER \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(String(token.suffix(20)) + "Tmkc", forHTTPHeaderField: "x-conversation-id")
         }
+        request.timeoutInterval = CheckTimeouts.networkRequest
         let (data, response) = try await data(for: request, endpoint: "availability v2")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        lastDiagnostic = AvailabilityDiagnostic(
+            endpoint: "availability v2 via URLSession",
+            status: status,
+            tokenSource: lastTokenSource,
+            date: startDate,
+            path: "/availability/api/v2/availabilities/",
+            errorName: "",
+            responseBytes: data.count,
+            origin: "URLSession"
+        )
         try Self.validate(response: response, data: data, endpoint: "availability v2")
         return try AvailabilityParser.parse(data: data)
     }
@@ -77,15 +122,21 @@ final class SignedInAvailabilityClient {
     }
 
     private func bearer(override: String?) async -> String? {
-        if let override, !override.isEmpty { return override }
+        if let override, !override.isEmpty {
+            lastTokenSource = .override
+            return override
+        }
         return await authorizationToken()
     }
 
     private func authorizationToken() async -> String? {
         if let cookieToken = Self.sessionCookieToken() {
+            lastTokenSource = .sessionCookie
             return cookieToken
         }
-        return try? await clientToken()
+        let token = try? await clientToken()
+        lastTokenSource = token == nil ? .none : .clientToken
+        return token
     }
 
     /// Disney's availability service accepts the anonymous client token issued by
@@ -97,8 +148,12 @@ final class SignedInAvailabilityClient {
 
     /// Reads the signed-in Disney cookie copied from WKWebView. Never log this value.
     static func sessionCookieToken() -> String? {
-        let names = ["pep_oauth_token", "AUTH_TOKEN", "access_token"]
         let cookies = HTTPCookieStorage.shared.cookies ?? []
+        if let jwt = cookies.first(where: { $0.name == "pep_jwt_token" && $0.domain.contains("disney") && !$0.value.isEmpty })?.value,
+           let access = accessToken(fromPepJWT: jwt) {
+            return access
+        }
+        let names = ["pep_oauth_token", "AUTH_TOKEN", "access_token"]
         for name in names {
             if let cookie = cookies.first(where: { $0.name == name && $0.domain.contains("disney") && !$0.value.isEmpty }) {
                 return cookie.value
@@ -107,12 +162,30 @@ final class SignedInAvailabilityClient {
         return nil
     }
 
+    /// Reads the Disney access token out of the pep_jwt_token cookie. Never log the result.
+    static func accessToken(fromPepJWT jwt: String) -> String? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while payload.count % 4 != 0 { payload.append("=") }
+        guard let data = Data(base64Encoded: payload),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let disney = json["disney"] as? [String: Any],
+              let token = disney["token"] as? [String: Any],
+              let access = token["access_token"] as? String,
+              !access.isEmpty else {
+            return nil
+        }
+        return access
+    }
+
     private func clientToken() async throws -> String {
         guard let url = URL(string: DisneyURLs.clientToken) else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         // Disney answers POST on get-client-token with HTTP 405 (Method not allowed).
         // GET returns the client token that the availability API accepts.
         request.httpMethod = "GET"
+        request.timeoutInterval = CheckTimeouts.networkRequest
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue(DisneyURLs.selectParty.absoluteString, forHTTPHeaderField: "Referer")
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -156,7 +229,36 @@ final class SignedInAvailabilityClient {
 final class PublicCalendarClient {
     static let shared = PublicCalendarClient()
 
-    func fetch(productType: String, months: Int = 4) async throws -> [DayAvailability] {
+    private var memoryCache: [String: [DayAvailability]] = [:]
+    private let session: URLSession
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = CheckTimeouts.networkRequest
+            configuration.timeoutIntervalForResource = CheckTimeouts.networkResource
+            self.session = URLSession(configuration: configuration)
+        }
+    }
+
+    func cached(productType: String) -> [DayAvailability]? {
+        memoryCache[productType]
+    }
+
+    func clearMemoryCache() {
+        memoryCache.removeAll()
+    }
+
+    func store(_ days: [DayAvailability], productType: String) {
+        memoryCache[productType] = days
+    }
+
+    func fetch(productType: String, months: Int = 4, force: Bool = false) async throws -> [DayAvailability] {
+        if !force, let cached = memoryCache[productType], !cached.isEmpty {
+            return cached
+        }
         var components = URLComponents(string: DisneyURLs.publicCalendarBase)!
         components.queryItems = [
             URLQueryItem(name: "product-types", value: productType),
@@ -164,12 +266,15 @@ final class PublicCalendarClient {
             URLQueryItem(name: "numMonths", value: String(months))
         ]
         var request = URLRequest(url: components.url!)
+        request.timeoutInterval = CheckTimeouts.networkRequest
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(SignedInAvailabilityClient.userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw URLError(.badServerResponse) }
-        return try AvailabilityParser.parsePublicCalendar(data: data)
+        let days = try AvailabilityParser.parsePublicCalendar(data: data)
+        memoryCache[productType] = days
+        return days
     }
 }
 

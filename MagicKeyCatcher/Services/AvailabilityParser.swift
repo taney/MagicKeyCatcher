@@ -73,10 +73,11 @@ enum AvailabilityParser {
                     ?? string(facilityDict["facilityId"])
                     ?? string(facilityDict["parkId"])
                 guard let parkId else { continue }
+                let blocked = bool(facilityDict["blocked"]) || reasonIsBlocked(facilityDict["unavailableReason"])
                 parks[parkId] = ParkDayStatus(
                     parkId: parkId,
-                    available: bool(facilityDict["available"]),
-                    blocked: bool(facilityDict["blocked"]),
+                    available: bool(facilityDict["available"]) && !blocked,
+                    blocked: blocked,
                     fullyBooked: bool(facilityDict["fullyBooked"])
                 )
             }
@@ -124,8 +125,10 @@ enum AvailabilityParser {
             if let slots = dict["slots"] as? [Any] {
                 let slotDicts = slots.compactMap { $0 as? [String: Any] }
                 if !slotDicts.isEmpty {
-                    available = slotDicts.contains { bool($0["available"]) && !bool($0["blocked"]) }
-                    blocked = slotDicts.allSatisfy { bool($0["blocked"]) }
+                    available = slotDicts.contains { slot in
+                        bool(slot["available"]) && !bool(slot["blocked"]) && !reasonIsBlocked(slot["unavailableReason"])
+                    }
+                    blocked = slotDicts.allSatisfy { bool($0["blocked"]) || reasonIsBlocked($0["unavailableReason"]) }
                     fullyBooked = !available && !blocked
                 }
             }
@@ -162,6 +165,11 @@ enum AvailabilityParser {
         if let string = value as? String, !string.isEmpty { return string }
         if let number = value as? NSNumber { return number.stringValue }
         return nil
+    }
+
+    private static func reasonIsBlocked(_ value: Any?) -> Bool {
+        guard let reason = string(value)?.uppercased() else { return false }
+        return reason.contains("BLOCK") || reason.contains("BLACKOUT") || reason == "NOT_AVAILABLE" || reason == "RESERVATIONS_NOT_AVAILABLE"
     }
 
     private static func bool(_ value: Any?) -> Bool {

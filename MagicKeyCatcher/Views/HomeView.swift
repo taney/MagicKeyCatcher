@@ -26,7 +26,7 @@ struct HomeView: View {
             .padding()
             .safeAreaPadding(.horizontal)
         }
-        .background(Color(.systemBackground))
+        .background(Color(.systemBackground).ignoresSafeArea())
         .refreshable {
             await model.checkNow(reason: "pull-to-refresh")
         }
@@ -87,7 +87,7 @@ struct HomeView: View {
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(model.needsSignIn ? model.statusMessage : (model.hasActiveDisneySession && model.statusMessage.localizedCaseInsensitiveContains("sign in") ? "Session active. Verified checks use the signed-in Disney session." : model.statusMessage))
+            Text(model.statusMessage)
                 .font(.subheadline)
             if let detail = model.lastCheckDetail, model.lastCheckOutcome == .failed {
                 Text(detail)
@@ -95,7 +95,11 @@ struct HomeView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
-            if let last = model.lastCheckAt {
+            if model.isRefreshing {
+                Label("Checking availability…", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let last = model.lastCheckAt {
                 Text("Last check \(last.formatted(date: .omitted, time: .shortened)) · \(outcomeLabel)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -187,11 +191,20 @@ struct WatchlistRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(ParkCalendar.displayString(for: item.date))
                         .font(.headline)
-                    Text(item.parkPreference.displayName)
+                    Text(WatchlistMerge.label(preference: item.parkPreference, availableParks: result?.availableParks ?? item.lastAvailableParks))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let checked = item.lastCheckedAt {
+                        Text("Last checked \(checked.formatted(date: .omitted, time: .shortened))\(item.lastResultStale ? " · stale" : "")")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
+                if model.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 AvailabilityBadge(result: result)
             }
             if result?.isFalsePositive == true {
@@ -200,7 +213,7 @@ struct WatchlistRow: View {
                     .foregroundStyle(model.parkTheme.soldOut)
             }
             HStack {
-                if result?.verifiedAvailable == true {
+                if model.canOfferBook(date: item.date, park: item.parkPreference, result: result) {
                     Button("Book") {
                         model.presentBrowser(bookingDate: item.date)
                     }
@@ -224,7 +237,7 @@ struct CheckResultBanner: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        if model.lastCheckOutcome == .failed, !model.needsSignIn {
+        if model.lastCheckOutcome == .failed {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Signed-in availability check failed", systemImage: "exclamationmark.triangle.fill")
                     .font(.headline)

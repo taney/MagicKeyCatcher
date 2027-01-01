@@ -107,6 +107,7 @@ struct DisneyBrowserSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 DisneyBrowserWebView(webView: session.browserWebView)
+                    .id(session.webViewEpoch)
                 HStack(spacing: 10) {
                     Text(session.syncStatus)
                         .font(.caption)
@@ -155,12 +156,15 @@ struct DisneyBrowserSheet: View {
                         }
                     }
                 }
-                .task {
+                .task(id: bookingDate ?? "session") {
+                    let generation = model.currentQuickBookGeneration
                     session.setBrowserVisible(true)
                     session.ensureBrowserReady()
+                    await session.waitUntilBrowserSettled()
+                    guard !Task.isCancelled, model.quickBookStillPresented(generation: generation) || bookingDate == nil else { return }
                     await session.captureVisibleBrowserState()
                     if let bookingDate {
-                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        guard !Task.isCancelled, model.quickBookStillPresented(generation: generation) else { return }
                         await session.runQuickBook(
                             visualIds: model.selectedPasses.map(\.visualId),
                             date: bookingDate
@@ -198,7 +202,7 @@ struct ClearSessionButton: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist is kept.")
+            Text("This signs you out of Disney inside MagicKeyCatcher, removes synced passes, and opens a fresh Disney sign-in. Your watchlist and pass selection are kept for when the same passes return.")
         }
     }
 }

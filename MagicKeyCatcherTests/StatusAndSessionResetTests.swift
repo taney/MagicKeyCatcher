@@ -84,6 +84,7 @@ final class StatusAndSessionResetTests: XCTestCase {
         XCTAssertFalse(model.statusMessage.localizedCaseInsensitiveContains("failed"))
         XCTAssertEqual(model.watchlist.count, 1, "Clearing the session keeps the watchlist")
         XCTAssertTrue(PersistenceStore(defaults: defaults).loadPasses().isEmpty)
+        XCTAssertEqual(model.settings.selectedVisualIds.count, 4, "Pass selection is kept for the next sign-in")
     }
 
     func testClearSessionOpensFreshSignIn() async {

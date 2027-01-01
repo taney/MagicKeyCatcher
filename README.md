@@ -2,9 +2,21 @@
 
 Native SwiftUI Disneyland Magic Key reservation availability monitor and quick-booker for iPhone and iPhone Duo.
 
-**Version 2.0.9** fixes the signed-in availability check, which failed on every poll because Disney's `get-client-token` endpoint rejects the `POST` the app sent (HTTP 405), so no client token was attached and the availability API answered HTTP 401. The Watch screen now shows the exact failure reason and time, adds **Check Now**, makes pull-to-refresh run a check, confirms **Watch Today**, opens the Disney session from **Session active**, and adds **Clear Cookies & Reset Session** on Passes and in Settings. **Version 2.0.8** counts each signed-in Magic Key pass once and reports Disney availability authentication failures with the HTTP status and endpoint instead of the raw `NSURLErrorDomain error -1013` text. **Version 2.0.7 (build 21)** rebuilt availability around your signed-in Magic Key party. The Calendar tab loads public Magic Key calendar availability when it opens, when you change months, and when you tap refresh, so you can see which dates are Available, Sold Out, or Blocked Out. Settings includes Disneyland-inspired themes, with **Castle Night** as the default in place of the old orange, brown, and yellow accents. v2.0.6 fixed the lag in v2.0.5, where a hidden 1.5-second page-scan loop kept re-storing unchanged passes and rewriting app state every second or two even though the refresh interval was set to 60 seconds. The timer loop is gone, unchanged pass captures are ignored, and polling waits for the configured refresh interval. Watch, Passes, and the poller share one Disney session state, and watch dates stay on the calendar until midnight Pacific Time. The Disney Account / Passes browser stays open until you close it, and pass sync reads visible Create Your Party text, shadow roots, frames, and reservation API responses. A date is **Verified Available** only when every selected pass can book the chosen park. The public blockout calendar is optional preview data and is always labeled **Public Calendar (Unverified)**. v2.0.5 also adds a single-line status monitor on the Watch screen and a **Verbose Log** in Settings so you can see what each check did.
+**Version 2.1.9** signs out for real on Clear Cookies & Reset Session, keeps Quick Book closed after Done, and hides Book on a date the party cannot reserve. **Version 2.1.8** finishes the Disney session wipe before any poll can run, opens the Disney login page after reset, and shows each calendar park filter once. **Version 2.1.7** makes Clear Cookies & Reset Session wipe the Disney data store and open a fresh sign-in, and builds the IPA with the iOS 27.1 SDK. **Version 2.1.6** keeps Clear Cookies & Reset Session from quitting the app, leaves the Create Your Party page up after it renders, and keeps one watch per date with the parks that are actually available. **Version 2.1.5** marks a date Verified only after a successful per-park Disney response, keeps the Disneyland filter labeled DL, and stops Quick Book from crashing the Disney page. **Version 2.1.4** makes the single-park calendar agree with Either and lets Book select the Imagine Key party and jump to the watched date. **Version 2.1.3** makes Clear Cookies & Reset Session sign out of Disney and keeps the sign-in page alive on a second reset. **Version 2.1.2** restores the native iPhone Duo full-screen layout and keeps the Disney sign-in page alive across repeated session resets. **Version 2.1.1** stops the Quick Book page from reloading in a loop, selects the chosen passes after the party page settles, and keeps the watchlist when the Disney sheet closes. **Version 2.1.0** keeps a Disney reset signed out, checks the selected party together, restores the last verified result after relaunch, and stops hung polls. **Version 2.0.9** fixed the signed-in availability check, which failed on every poll because Disney's `get-client-token` endpoint rejects the `POST` the app sent (HTTP 405). The client token is still requested with `GET`. **Version 2.0.8** counts each signed-in Magic Key pass once. **Version 2.0.7 (build 21)** rebuilt availability around the signed-in Magic Key party and added the Calendar tab and Disneyland-inspired themes.
 
 MagicKeyCatcher is unofficial and is not affiliated with The Walt Disney Company.
+
+## Screenshots
+
+These images use mock data only. They do not show real guest names, pass numbers, or account details.
+
+| Watch | Passes after reset |
+| --- | --- |
+| ![Watch screen with a verified mock date](docs/screenshots/watch-verified.png) | ![Passes screen after a session reset](docs/screenshots/passes-signed-out.png) |
+
+| Calendar | Settings |
+| --- | --- |
+| ![Calendar with mock January dates](docs/screenshots/calendar-party.png) | ![Settings with version 2.1.0](docs/screenshots/settings-reset.png) |
 
 ## Why pass-first availability
 
@@ -16,33 +28,32 @@ v2 keeps a persistent Disney session in `WKWebView` (`WKWebsiteDataStore.default
 
 After you sign in once, the app:
 
-1. Detects linked Magic Key passes (`visualId` / SKU) and lets you toggle which passes to check. **Select All** is the default.
-2. Queries Disney’s signed-in availability API with those pass identifiers:
-   - `POST https://cme-dlr.wdprapps.disney.com/availability/api/v3/availabilities` with `products: [{ sku, quantity }]` and `visualIds`
+1. Detects linked Magic Key passes (`visualId` / SKU) and lets you toggle which passes to check. **Select All** is the default. Deselecting every pass does **not** silently check the whole party.
+2. Queries Disney’s signed-in availability API once for the whole selected party:
+   - `POST https://cme-dlr.wdprapps.disney.com/availability/api/v3/availabilities` with `products: [{ sku, quantity }]` and every selected `visualId`
    - `GET` v2 fallback if v3 is unavailable
-3. Intersects calendars across the selected party. Disneyland Park (`DLR_DP`), Disney California Adventure (`DLR_CA`), or Either must be open for **every** selected pass.
+3. A date is open only when that party can book it together. **Either Park** requires one common park for every selected pass.
 4. Fires a local notification only when a watched date flips to **Verified Available**.
 
-If you are signed out or the Disney session expires, the home screen shows **Sign In Required for Verified Pass Availability**. You can still preview the public calendar, but it is badged unverified and never treated as a booking alert.
+If you are signed out or Disney rejects the availability request with HTTP 401, the home screen shows **Sign In Required for Verified Pass Availability** or **Session expired**. You can still preview the public calendar, but it is badged unverified and never treated as a booking alert.
 
 ## Features
 
 - **Watch Today** for same-day drop hunting, plus a multi-date watchlist with park preference
 - Configurable polling (30s / 60s / 2m / 5m) with jitter, foreground refresh, and `BGAppRefreshTask`
-- Quick Book opens the signed-in reservation page and can auto-select your passes and jump to the target date
+- Quick Book opens the signed-in reservation page and selects only the passes you checked
 - Adaptive two-pane layout on the unfolded iPhone Duo display, full-bleed edge-to-edge chrome, and System / Light / Dark appearance
 - Optional self-hosted companion watcher URL in Settings (empty by default)
-- **Check Now and pull-to-refresh (v2.0.9):** tap **Check Now**, pull down on the Watch screen, tap the status line, or use the toolbar refresh button to run an availability check immediately. The check ignores the polling interval, waits for any check already running, and restarts the countdown. The status card shows the last check time and outcome (Verified, Signed-in check failed, Sign-in required, or No passes synced), and the status line no longer says Verified when the signed-in check failed.
-- **Failure banner (v2.0.9):** when the signed-in check fails, a banner shows the exact HTTP status, endpoint, and time of the last attempt, with **Check Now** and either **Clear Session & Sign In** (authentication failures) or **Open Disney Session**. The banner disappears after a successful check or a session reset.
-- **Watch Today feedback (v2.0.9):** tapping **Watch Today** adds today's Pacific date and shows a confirmation under the button, or says today is already on the watchlist, then checks immediately.
-- **Disney session (v2.0.9):** **Session active** and **Open Disney Session / Re-sign In** on Passes (and **Open Disney Session** in Settings) open the Disney session page so you can inspect it or sign in again. **Clear Cookies & Reset Session** on Passes and in Settings asks for confirmation, then deletes Disney cookies and WebKit website data, forgets synced passes and the last error, reloads the hidden session page, and opens a fresh Disney sign-in. Your watchlist is kept.
-- **Status monitor:** a single line on the Watch screen shows the current check, last check time, countdown to the next poll, and whether results are Verified or Public Calendar fallback
-- **Verbose Log** in Settings → Diagnostics & Activity Log, with a Verbose logging toggle plus **Copy Log** and **Clear Log**; cookies, tokens, and passwords are redacted
-- Watch, Passes, and the background poller share one Disney session state, so saved passes keep the session marked active
-- Watch dates stay on the list until midnight Pacific Time instead of disappearing when UTC rolls to the next day
-- **Calendar availability (v2.0.7):** the Calendar tab loads the public Magic Key calendar on open, on month change, and on refresh. It fetches several months at once and caches them for your pass type, so changing months reuses the cached data and there is no polling loop. Each day is marked **Available** (with DL, DCA, or Both), **Sold Out**, **Blocked Out** (struck through), **Past**, or **Not Checked**, with a legend and a retry banner if the calendar cannot be loaded. Public calendar colors stay unverified until a signed-in pass check confirms the date
-- **Disneyland-inspired themes (v2.0.7):** Settings → Appearance offers **Castle Night** (default, replacing the orange/brown/yellow accents), **Fantasyland**, **Tomorrowland**, **Haunted Mansion**, and **Main Street Classic**; the choice is saved on the device
-- **Lag fix (v2.0.6):** no repeating 1.5-second pass scan; duplicate pass captures no longer rewrite state or spam `Pass scan stored` lines in the Verbose Log; activity log saves are debounced and written off the main thread; the Verbose Log uses a lazy list so it stays responsive
+- **Party-together checks (v2.1.0):** availability is requested for the selected party in one reservation, not one pass at a time. Changing the selection invalidates the previous result.
+- **Session reset (v2.1.0):** **Clear Cookies & Reset Session** cancels in-flight checks, destroys the old Disney web views, wipes cookies and website data, stays signed out, and opens a fresh Disney sign-in. The watchlist and pass selection are kept for when the same passes return.
+- **Last result on relaunch (v2.1.0):** Watch restores the last verified or unverified result with its time. While a check is running the row shows progress. If a later check fails, the last verified result stays visible and is marked stale.
+- **Timeouts (v2.1.0):** document loads, Disney page scripts, network calls, and the whole check have timeouts. Only one foreground poll loop runs at a time.
+- **Accurate session state (v2.1.0):** **Session active** is not shown after Disney returns HTTP 401. The Verbose Log records a redacted diagnostic with endpoint, status, token source, app version, and date. Tokens, cookies, and passwords are never written.
+- **Check Now and pull-to-refresh:** tap **Check Now**, pull down on the Watch screen, tap the status line, or use the toolbar refresh button to run an availability check immediately.
+- **Failure banner:** when the signed-in check fails, a banner shows the exact HTTP status, endpoint, and time of the last attempt.
+- **Calendar availability:** the Calendar tab loads the public Magic Key calendar for the signed-in pass type, caches it, and reloads if the pass type changes while a fetch is already running.
+- **Disneyland-inspired themes:** Settings → Appearance offers **Castle Night** (default), **Fantasyland**, **Tomorrowland**, **Haunted Mansion**, and **Main Street Classic**
+- **Lag fix:** no repeating 1.5-second pass scan; duplicate pass captures no longer rewrite state
 
 ## Requirements
 
@@ -64,11 +75,9 @@ The app uses no third-party Swift packages.
 
 ## Sideloading
 
-GitHub Actions builds an unsigned IPA named `MagicKeyCatcher-v<version>-b<build>-unsigned.ipa` and attaches that `.ipa` directly to the release (no zip wrapper).
+GitHub Actions builds an unsigned IPA named `MagicKeyCatcher-v<version>-b<build>-unsigned.ipa` and uploads it as a workflow artifact. A GitHub Release is published only from a `v*` tag or from **Run workflow** with **Publish a GitHub Release** enabled.
 
-Latest build: [MagicKeyCatcher v2.0.7 (build 21)](https://github.com/taney/MagicKeyCatcher/releases/tag/v2.0.7-b21) — [MagicKeyCatcher-v2.0.7-b21-unsigned.ipa](https://github.com/taney/MagicKeyCatcher/releases/download/v2.0.7-b21/MagicKeyCatcher-v2.0.7-b21-unsigned.ipa) (4,129,475 bytes)
-
-1. Download the `.ipa` from the latest GitHub Release.
+1. Download the `.ipa` from the latest GitHub Release, or from the workflow artifact if a release has not been published yet.
 2. Install it with AltStore, Sideloadly, or another IPA installer you already use.
 3. Trust the developer certificate on the device if iOS asks.
 4. Open **Passes**, sign in to Disney, then confirm the detected Magic Key party.
@@ -90,19 +99,23 @@ Settings can point at an optional companion watcher you host yourself. Leave the
 Unit tests cover:
 
 - v2 / v3 / public-calendar response parsing
-- 4-pass intersection
+- 4-pass intersection and Either Park requiring one common park
 - public-open vs signed-in sold-out false positives
 - watchlist date and park matching
 - settings persistence
 - Disney browser presentation staying open across navigation, capture, and refresh
-- offline sheet-presentation invariants with no live WebKit or network calls
+- session reset staying signed out and restoring pass selection on the next sign-in
+- stale checks discarded after reset, and an empty party never verified
+- deselecting every pass skipping the availability request
+- relaunch restoring the last verified result and time
+- a failed check keeping the last verified result marked stale
+- timeout helper, redacted availability diagnostics, and Quick Book selecting only chosen passes
 - Create Your Party HTML and party API pass extraction
 - signed-in cookie detection that does not depend on finding passes
 - shared signed-in session state across Passes and Watch
 - Pacific Time same-day watchlist pruning
 - status monitor text and activity log redaction with ring-buffer limit
-- duplicate pass captures leaving stored passes unchanged and poll scheduling that respects the refresh interval
-- Calendar day states (Available by park filter, Sold Out, Blocked Out, Past) and the Castle Night default theme with saved theme selection
+- Calendar day states and the Castle Night default theme
 
 ```bash
 xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPhone 16' test
@@ -110,10 +123,20 @@ xcodebuild -scheme MagicKeyCatcher -destination 'platform=iOS Simulator,name=iPh
 
 ## Privacy
 
-Disney credentials stay in the on-device WebKit cookie store. Pass identifiers are stored locally so the watchlist can be checked later. Do not commit personal pass IDs, cookies, or private watcher URLs.
+Disney credentials stay in the on-device WebKit cookie store. Pass identifiers are stored locally so the watchlist can be checked later. Do not commit personal pass IDs, cookies, private watcher URLs, activity logs, or screen recordings.
 
 ## Changelog
 
+- **v2.1.9:** Reset clears the signed-in session before any cookie read, stops polling until a new sign-in, and opens the Disney login page. Closing Quick Book cancels the pending jump so the sheet stays closed. Book is hidden when the result is stale or the date is blocked.
+- **v2.1.8:** Reset blocks polls until the website-data wipe finishes, logs the cookie count after the wipe, and opens the Disney login page. The calendar park filter lists DL, DCA, and Either once.
+- **v2.1.7:** Clear Cookies & Reset Session wipes the Disney web view data store and cookies, logs the cookie count before and after, and opens a fresh Disney sign-in. The IPA build requires Xcode 27 and the iOS 27.1 SDK.
+- **v2.1.6:** Clear Cookies & Reset Session tears the Disney web views down before wiping the data store and relaunches the web stack without quitting the app. The party page scan is bounded, the Disney data store stays alive while a page is open, and a stopped page waits for Reload. Watching the same date again updates the existing watch, and an Either watch shows DL, DCA, or both.
+- **v2.1.5:** Verified Available requires a successful signed-in availability response with per-park facilities. The in-page check runs on the Disney reservation origin with the signed-in token and Disney's availability query, and the log records path, status, error name, and response size. Disneyland and California Adventure each read their own stored result. Quick Book uses a bounded shadow-root walk. Settings can copy the debug log.
+- **v2.1.4:** Calendar checks store verified results for Disneyland, California Adventure, and Either, so a day that is Both under Either is available in each single-park view. Quick Book searches shadow roots, waits for a slow party page, and retries once before asking you to select the passes.
+- **v2.1.3:** Reset retires every Disney web view, wipes the default and current data stores, and opens a new identified store so the next page is the Disney sign-in. A content-process crash retries once before asking for Reload.
+- **v2.1.2:** The scene manifest and launch screen let the iPhone Duo use the full display. Layout width includes the status-rail safe area, and backgrounds extend under that rail. Clear Cookies & Reset Session drops the old web views before wiping website data, then creates a fresh web view. A blank Disney page reloads after a content-process crash, and Reload forces a fresh load.
+- **v2.1.1:** Quick Book no longer reloads the Disney reservation page in a loop. The sheet waits for Create Your Party to settle, ticks only the selected passes, and jumps to the watched date. If that jump cannot finish, the sheet stays on the party page and says so. Availability checks keep using the hidden Disney session page so they do not restart the visible booking flow. Watchlist dates stay after Done and after relaunch.
+- **v2.1.0:** **Clear Cookies & Reset Session** now cancels in-flight work, recreates the Disney web views, stays signed out, and opens a fresh sign-in while keeping the watchlist and pass selection. A check that finishes after reset is discarded, and an empty party is never verified or alerted. Availability is requested for the selected party together; **Either Park** needs one common park; changing the selection invalidates old results; deselecting every pass does not check the whole party. Watch restores the last result and time after relaunch, shows progress while checking, and marks the last verified result stale if a later check fails. Checks time out instead of hanging, and duplicate poll loops are avoided. HTTP 401 no longer leaves **Session active** on screen. The Verbose Log records redacted diagnostics (endpoint, status, token source, app version, date). Public calendar polls use the signed-in pass type. Tapping **Done** in the Disney browser runs a check. Quick Book selects only the chosen passes. A failed check no longer clears alert history. Notification errors are written to the Verbose Log. The signed-in `GET` client-token path from v2.0.9 is unchanged. GitHub Releases are no longer published automatically on branch pushes.
 - **v2.0.9:** Fixed verified availability failing on every check: the app requested Disney's client token with `POST`, which Disney answers with HTTP 405, so requests went out without a bearer token and the availability API returned HTTP 401. The client token is now requested with `GET`, and if a stored signed-in cookie token is rejected the check retries once with a fresh client token. The status line no longer reports Verified when the signed-in check failed. Added a failure banner with the exact reason and time, **Check Now**, pull-to-refresh that runs a check, confirmation text for **Watch Today**, and a fix so **Session active** opens the Disney session page by presenting it from the on-screen view controller and retrying if UIKit drops it. Added **Clear Cookies & Reset Session** on Passes and in Settings. Pass deduplication from v2.0.8 is unchanged.
 - **v2.0.8:** Each Magic Key pass is counted once when the reservation API returns a product slug (`imagine-key-pass`) and the visible party text returns the display name (`Imagine Key Pass`) for the same pass, including passes already stored as duplicates. Verified Pass Availability runs inside the signed-in Disney web view with the session credentials and a client token, retries once after refreshing the hidden reservation page, and sends the signed-in Disney cookie on the URLSession fallback. A rejected check now names HTTP 401/403, the endpoint, and authentication required instead of `NSURLErrorDomain error -1013`. `Session active · loginPage false` only means the reservation page is not the login form; it does not mean the availability API accepted the session. The public calendar fallback repeats that same verified-check error on the poll-end line.
 - **v2.0.7 (build 21):** Calendar tab loads public Magic Key calendar availability on open, month change, and refresh (cached per pass type, no polling loop) and marks each day Available, Sold Out, Blocked Out, Past, or Not Checked, with a retry banner on load failure; Disneyland-inspired theme picker in Settings with Castle Night as the default in place of orange/brown/yellow, plus Fantasyland, Tomorrowland, Haunted Mansion, and Main Street Classic.

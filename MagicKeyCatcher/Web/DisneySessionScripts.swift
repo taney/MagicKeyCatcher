@@ -3,6 +3,7 @@ import Foundation
 enum DisneyURLs {
     static let origin = "https://disneyland.disney.go.com"
     static let selectParty = URL(string: "https://disneyland.disney.go.com/entry-reservation/add/select-party")!
+    static let login = URL(string: "https://disneyland.disney.go.com/login/")!
     static let publicCalendarBase = "https://disneyland.disney.go.com/passes/blockout-dates/api/get-availability/"
     static let availabilityV3 = "https://cme-dlr.wdprapps.disney.com/availability/api/v3/availabilities"
     static let availabilityV2 = "https://cme-dlr.wdprapps.disney.com/availability/api/v2/availabilities/"
@@ -22,7 +23,9 @@ enum DisneySessionScripts {
         Element.prototype.attachShadow = function(init) {
           const root = originalAttachShadow.call(this, init);
           try {
-            window.__mkcClosedRoots.push(root);
+            if (window.__mkcClosedRoots.length < 40) {
+              window.__mkcClosedRoots.push(root);
+            }
             window.__mkcCaptured.shadowRoots = window.__mkcClosedRoots.length;
           } catch (e) {}
           return root;
@@ -93,19 +96,23 @@ enum DisneySessionScripts {
 
       function collectText() {
         const chunks = [];
-        const visit = (root) => {
-          if (!root) return;
+        let visited = 0;
+        const visit = (root, depth) => {
+          if (!root || depth > 6 || visited > 400) return;
           try {
-            const text = root.innerText || root.textContent || '';
+            const text = (root.innerText || root.textContent || '').slice(0, 4000);
             if (text) chunks.push(text);
           } catch (e) {}
-          const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-          nodes.forEach((node) => {
-            if (node.shadowRoot) visit(node.shadowRoot);
-          });
+          const children = root.children ? Array.from(root.children) : [];
+          for (let i = 0; i < children.length && visited < 400; i++) {
+            visited += 1;
+            const node = children[i];
+            if (node && node.shadowRoot) visit(node.shadowRoot, depth + 1);
+            else if (node && node.children && node.children.length) visit(node, depth);
+          }
         };
-        visit(document);
-        (window.__mkcClosedRoots || []).forEach(visit);
+        visit(document, 0);
+        (window.__mkcClosedRoots || []).slice(0, 20).forEach((root) => visit(root, 1));
         try {
           for (let i = 0; i < window.frames.length; i++) {
             try { chunks.push(window.frames[i].document.body ? window.frames[i].document.body.innerText : ''); } catch (e) {}
@@ -130,8 +137,11 @@ enum DisneySessionScripts {
           const response = await originalFetch.apply(this, arguments);
           try {
             const url = requestURL(arguments[0]);
-            const clone = response.clone();
-            inspectBody(url, await clone.text());
+            if (/pass|party|guest|entitlement|visual/i.test(url)) {
+              const clone = response.clone();
+              const text = await clone.text();
+              if (text && text.length < 200000) inspectBody(url, text);
+            }
           } catch (e) {}
           return response;
         };
@@ -145,16 +155,18 @@ enum DisneySessionScripts {
       };
       XMLHttpRequest.prototype.send = function() {
         this.addEventListener('load', function() {
-          try { inspectBody(this.__mkcUrl || '', this.responseText || ''); } catch (e) {}
+          try {
+            const url = String(this.__mkcUrl || '');
+            const text = this.responseText || '';
+            if (/pass|party|guest|entitlement|visual/i.test(url) && text.length < 200000) inspectBody(url, text);
+          } catch (e) {}
         });
         return originalSend.apply(this, arguments);
       };
 
-      // Do not poll the DOM on a timer. A 1.5s scan loop republished unchanged
-      // passes and forced the app to rewrite state on every tick.
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function() { collectText(); });
-      }
+      // Do not walk the party page on load. The reservation SPA builds a large
+      // shadow tree, and a full walk right after Create Your Party renders was
+      // killing the WebContent process. Pass capture runs later, with a bound.
     })();
     """
 
@@ -179,25 +191,30 @@ enum DisneySessionScripts {
         });
       }
 
-      function visit(root) {
-        if (!root) return;
+      let visited = 0;
+      function visit(root, depth) {
+        if (!root || depth > 6 || visited > 400) return;
         try {
-          const text = root.innerText || root.textContent || '';
+          const text = (root.innerText || root.textContent || '').slice(0, 4000);
           if (text) texts.push(text);
         } catch (e) {}
-        const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
-        nodes.forEach((node) => {
-          if (node.shadowRoot) {
+        const children = root.children ? Array.from(root.children) : [];
+        for (let i = 0; i < children.length && visited < 400; i++) {
+          visited += 1;
+          const node = children[i];
+          if (node && node.shadowRoot) {
             shadowRoots += 1;
-            visit(node.shadowRoot);
+            visit(node.shadowRoot, depth + 1);
+          } else if (node && node.children && node.children.length) {
+            visit(node, depth);
           }
-        });
+        }
       }
 
       function scanWindow(win) {
         try {
-          visit(win.document);
-          ((win.__mkcClosedRoots) || []).forEach((root) => { shadowRoots += 1; visit(root); });
+          visit(win.document, 0);
+          ((win.__mkcClosedRoots) || []).slice(0, 20).forEach((root) => { shadowRoots += 1; visit(root, 1); });
           ((win.__mkcCaptured && win.__mkcCaptured.passes) || []).forEach((item) => {
             add(item.visualId, item.sku, item.displayName, item.passType);
           });
@@ -251,9 +268,18 @@ enum DisneySessionScripts {
       ];
       const collected = [];
       let lastStatus = 0;
+      const fetchWithTimeout = async (endpoint) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          return await fetch(endpoint, { credentials: 'include', headers: { 'Accept': 'application/json' }, signal: controller.signal });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
       for (const endpoint of endpoints) {
         try {
-          const response = await fetch(endpoint, { credentials: 'include', headers: { 'Accept': 'application/json' } });
+          const response = await fetchWithTimeout(endpoint);
           lastStatus = response.status;
           const text = await response.text();
           if (text && (text.trim()[0] === '{' || text.trim()[0] === '[')) {
@@ -269,65 +295,137 @@ enum DisneySessionScripts {
         """
         (async function() {
           const payload = \(payloadJSON);
-          async function readClientToken() {
+          const origin = String(location.origin || '');
+          const pathOf = (url) => {
+            try { return new URL(url, location.href).pathname; } catch (e) { return ''; }
+          };
+          const request = (url, options) => new Promise((resolve) => {
+            const xhr = new XMLHttpRequest();
+            const timer = setTimeout(() => { try { xhr.abort(); } catch (e) {} }, 15000);
+            xhr.open(options.method || 'GET', url, true);
+            xhr.withCredentials = true;
+            const headers = options.headers || {};
+            Object.keys(headers).forEach((key) => { try { xhr.setRequestHeader(key, headers[key]); } catch (e) {} });
+            xhr.onload = () => {
+              clearTimeout(timer);
+              resolve({ status: xhr.status || 0, body: xhr.responseText || '', errorName: '' });
+            };
+            xhr.onerror = () => {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: 'XMLHttpRequestError' });
+            };
+            xhr.onabort = () => {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: 'AbortError' });
+            };
+            try { xhr.send(options.body || null); } catch (error) {
+              clearTimeout(timer);
+              resolve({ status: 0, body: '', errorName: (error && error.name) || 'SendError' });
+            }
+          });
+          function cookieValue(name) {
+            const parts = String(document.cookie || '').split(';');
+            for (let i = 0; i < parts.length; i++) {
+              const part = parts[i].trim();
+              if (part.indexOf(name + '=') === 0) return decodeURIComponent(part.slice(name.length + 1));
+            }
+            return '';
+          }
+          function tokenFromJwt(jwt) {
             try {
-              // get-client-token answers POST with HTTP 405; GET returns the token.
-              const response = await fetch('\(DisneyURLs.clientToken)', {
-                method: 'GET',
-                credentials: 'include',
-                headers: { 'Accept': 'application/json' }
-              });
-              const text = await response.text();
-              try {
-                const json = JSON.parse(text);
-                if (json && json.access_token) return String(json.access_token);
-              } catch (e) {}
+              const payload = jwt.split('.')[1] || '';
+              const padded = payload.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((payload.length + 3) % 4);
+              const json = JSON.parse(atob(padded));
+              const access = json && json.disney && json.disney.token && json.disney.token.access_token;
+              return access ? String(access) : '';
+            } catch (e) { return ''; }
+          }
+          function signedInToken() {
+            try {
+              const one = window.CMEUtil && (window.CMEUtil.oneIdToken || (window.CMEUtil$2 && window.CMEUtil$2.oneIdToken));
+              if (one && one.accessToken) return { token: String(one.accessToken), source: 'oneid' };
+            } catch (e) {}
+            const jwt = cookieValue('pep_jwt_token');
+            const fromCookie = jwt ? tokenFromJwt(jwt) : '';
+            if (fromCookie) return { token: fromCookie, source: 'session-cookie' };
+            return null;
+          }
+          async function readClientToken() {
+            const response = await request('\(DisneyURLs.clientToken)', {
+              method: 'GET',
+              headers: { 'Accept': 'application/json' }
+            });
+            // get-client-token answers POST with HTTP 405; this request stays GET.
+            try {
+              const json = JSON.parse(response.body || '');
+              if (json && json.access_token) return String(json.access_token);
             } catch (e) {}
             return '';
           }
-          const token = await readClientToken();
+          const signedIn = signedInToken();
+          const client = signedIn ? '' : await readClientToken();
+          const token = signedIn ? signedIn.token : client;
+          const tokenSource = signedIn ? signedIn.source : (client ? 'client-token' : 'none');
           function headers(extra) {
-            const value = Object.assign({ 'Accept': 'application/json' }, extra || {});
-            if (token) { value['Authorization'] = 'Bearer ' + token; }
+            const value = Object.assign({
+              'Accept': 'application/json',
+              'accept-language': 'en_US'
+            }, extra || {});
+            if (token) {
+              value['Authorization'] = 'BEARER ' + token;
+              value['x-conversation-id'] = token.slice(-20) + 'Tmkc';
+            }
             return value;
           }
-          async function postV3() {
-            const response = await fetch('\(DisneyURLs.availabilityV3)', {
+          function envelope(endpoint, url, response) {
+            return {
+              status: response.status || 0,
+              body: response.body || '',
+              endpoint: endpoint,
+              path: pathOf(url),
+              errorName: response.errorName || '',
+              bytes: (response.body || '').length,
+              origin: origin,
+              authorized: !!token,
+              tokenSource: tokenSource
+            };
+          }
+          if (origin !== '\(DisneyURLs.origin)') {
+            return JSON.stringify({
+              status: 0, body: '', endpoint: 'error', path: location.pathname || '',
+              errorName: 'WrongOrigin', bytes: 0, origin: origin,
+              authorized: !!token, tokenSource: tokenSource
+            });
+          }
+          const v3URL = '\(DisneyURLs.availabilityV3)';
+          const v2URL = '\(DisneyURLs.availabilityV2)?' + '\(v2Query)';
+          const hasSKU = !!(payload && payload.products && payload.products.length);
+          let last = null;
+          if (hasSKU) {
+            const v3 = await request(v3URL, {
               method: 'POST',
-              credentials: 'include',
               headers: headers({ 'Content-Type': 'application/json' }),
               body: JSON.stringify(payload)
             });
-            const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v3', authorized: !!token };
-          }
-          async function getV2() {
-            const response = await fetch('\(DisneyURLs.availabilityV2)?\(v2Query)', {
-              method: 'GET',
-              credentials: 'include',
-              headers: headers()
-            });
-            const body = await response.text();
-            return { status: response.status, body: body, endpoint: 'v2', authorized: !!token };
-          }
-          try {
-            const v3 = await postV3();
+            last = envelope('v3', v3URL, v3);
             if (v3.status >= 200 && v3.status < 300 && v3.body && v3.body[0] !== '<') {
-              return JSON.stringify(v3);
-            }
-            const v2 = await getV2();
-            if (v2.status >= 200 && v2.status < 300) {
-              return JSON.stringify(v2);
-            }
-            return JSON.stringify((v2.status === 401 || v2.status === 403) ? v2 : v3);
-          } catch (error) {
-            try {
-              const v2 = await getV2();
-              return JSON.stringify(v2);
-            } catch (fallbackError) {
-              return JSON.stringify({ status: 0, body: String(error), endpoint: 'error' });
+              return JSON.stringify(last);
             }
           }
+          const v2 = await request(v2URL, { method: 'GET', headers: headers() });
+          last = envelope('v2', v2URL, v2);
+          if (v2.status >= 200 && v2.status < 300) {
+            return JSON.stringify(last);
+          }
+          if (last && last.status === 0) {
+            last.endpoint = 'error';
+            last.errorName = last.errorName || 'NoResponse';
+          }
+          return JSON.stringify(last || {
+            status: 0, body: '', endpoint: 'error', path: pathOf(v2URL),
+            errorName: 'NoResponse', bytes: 0, origin: origin,
+            authorized: !!token, tokenSource: tokenSource
+          });
         })();
         """
     }
@@ -338,40 +436,119 @@ enum DisneySessionScripts {
           const selected = \(visualIdsJSON);
           const targetDate = '\(date)';
           const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-          function clickIfNeeded(checkbox, shouldCheck) {
-            if (!checkbox) return;
-            const checked = checkbox.checked || checkbox.getAttribute('aria-checked') === 'true';
-            if (checked !== shouldCheck) { checkbox.click(); }
+          const fail = (stage, message) => finish({ ok: false, stage: stage, date: targetDate, message: message });
+          function digits(value) { return String(value || '').replace(/\\D/g, ''); }
+          function matchesPass(text, id) {
+            if (!id) return false;
+            if (text.indexOf(id) !== -1) return true;
+            const idDigits = digits(id);
+            const tail = idDigits.length >= 4 ? idDigits.slice(-4) : '';
+            return !!tail && text.indexOf(tail) !== -1;
           }
-          for (let attempt = 0; attempt < 20; attempt++) {
-            const boxes = Array.from(document.querySelectorAll('input[type="checkbox"]'));
-            if (boxes.length) {
-              boxes.forEach((box) => {
-                const root = box.closest('label, li, article, section, div') || box.parentElement;
-                const text = ((root && root.innerText) || '') + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
-                const match = selected.some((id) => text.indexOf(id) !== -1);
-                const looksLikePass = /magic key|pass|inspire|believe|enchant|imagine|guest/i.test(text) || selected.length === boxes.length;
-                if (selected.length === 0 || match || looksLikePass) {
-                  clickIfNeeded(box, selected.length === 0 || match || looksLikePass);
-                }
-              });
-              break;
+          const steps = [];
+          const note = (step) => { steps.push(step); };
+          const MAX_NODES = 800;
+          const MAX_DEPTH = 6;
+          function collect(selector) {
+            const found = [];
+            const seen = [];
+            let visited = 0;
+            const walk = (root, depth) => {
+              if (!root || depth > MAX_DEPTH || visited >= MAX_NODES || found.length >= 24) return;
+              if (seen.indexOf(root) !== -1) return;
+              seen.push(root);
+              let nodes = [];
+              try { nodes = root.querySelectorAll ? Array.from(root.querySelectorAll(selector)) : []; } catch (e) { nodes = []; }
+              nodes.forEach((node) => { if (found.indexOf(node) === -1) found.push(node); });
+              const children = root.children ? Array.from(root.children) : [];
+              for (let i = 0; i < children.length && visited < MAX_NODES; i++) {
+                visited += 1;
+                const child = children[i];
+                if (child && child.shadowRoot) walk(child.shadowRoot, depth + 1);
+                else if (child && child.children && child.children.length) walk(child, depth);
+              }
+            };
+            walk(document, 0);
+            const closed = window.__mkcClosedRoots || [];
+            for (let i = 0; i < closed.length && i < 12; i++) walk(closed[i], 1);
+            note('collect ' + selector + ' found ' + found.length + ' visited ' + visited);
+            return found;
+          }
+          function partyBoxes() {
+            return collect('input[type="checkbox"], [role="checkbox"], com-checkbox');
+          }
+          function checked(box) {
+            return !!(box.checked || box.getAttribute('aria-checked') === 'true');
+          }
+          function rowText(box) {
+            const host = box.closest ? (box.closest('label, li, article, com-checkbox') || box.parentElement) : box.parentElement;
+            const own = (box.innerText || box.textContent || '').slice(0, 240);
+            const parent = (host && (host.innerText || host.textContent) || '').slice(0, 240);
+            return own + ' ' + parent + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
+          }
+          function calendarDay() {
+            const days = collect('com-calendar-date[slot="' + targetDate + '"]');
+            return days.length ? days[0] : null;
+          }
+          const finish = (payload) => {
+            payload.steps = steps.slice(0, 30);
+            return JSON.stringify(payload);
+          };
+          async function jumpToDate() {
+            for (let attempt = 0; attempt < 16; attempt++) {
+              const day = calendarDay();
+              if (day) {
+                day.click();
+                return finish({ ok: true, date: targetDate });
+              }
+              const nextMonth = document.querySelector('com-calendar-button#nextArrow, #nextArrow');
+              if (nextMonth && attempt > 2 && attempt < 8) { nextMonth.click(); }
+              await sleep(350);
             }
-            await sleep(300);
+            return fail('calendar', 'Passes are selected, but the date calendar did not open. Choose the date on this page.');
           }
-          const next = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((el) => /^(next|continue)$/i.test((el.innerText || '').trim()));
-          if (next) { next.click(); }
-          for (let attempt = 0; attempt < 25; attempt++) {
-            const day = document.querySelector('com-calendar-date[slot="' + targetDate + '"]');
-            if (day) {
-              day.click();
-              return JSON.stringify({ ok: true, date: targetDate });
-            }
-            const nextMonth = document.querySelector('com-calendar-button#nextArrow, #nextArrow');
-            if (nextMonth && attempt > 4) { nextMonth.click(); }
-            await sleep(350);
+
+          if (calendarDay()) { return await jumpToDate(); }
+
+          let boxes = [];
+          for (let attempt = 0; attempt < 16; attempt++) {
+            boxes = partyBoxes();
+            const text = (document.body && document.body.innerText) || '';
+            if (boxes.length && /create your party|magic key pass/i.test(text)) { break; }
+            if (calendarDay()) { return await jumpToDate(); }
+            await sleep(500);
           }
-          return JSON.stringify({ ok: false, date: targetDate });
+          boxes = partyBoxes();
+          if (!boxes.length) {
+            return fail('party', 'The party page did not finish loading. Select the passes here, then continue.');
+          }
+
+          let matched = 0;
+          boxes.forEach((box) => {
+            const match = selected.some((id) => matchesPass(rowText(box), id));
+            if (!match) { return; }
+            matched += 1;
+            if (!checked(box)) { box.click(); }
+          });
+          if (selected.length && matched === 0) {
+            return fail('select', 'Could not match the selected passes on this page. Tick them yourself, then continue.');
+          }
+          await sleep(450);
+          const stillSelected = partyBoxes().filter((box) => selected.some((id) => matchesPass(rowText(box), id)) && checked(box)).length;
+          if (selected.length && stillSelected === 0) {
+            return fail('select', 'The selected passes did not stay checked. Tick them yourself, then continue.');
+          }
+
+          const next = collect('button, a, [role="button"], com-button').find((el) => {
+            const label = (el.innerText || el.textContent || '').trim().slice(0, 40);
+            const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+            return !disabled && /^(next|continue)$/i.test(label);
+          });
+          if (!next) {
+            return fail('party', 'Passes are selected. Tap Next on the Disney page to choose the date.');
+          }
+          next.click();
+          return await jumpToDate();
         })();
         """
     }

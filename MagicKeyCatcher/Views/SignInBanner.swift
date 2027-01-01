@@ -8,6 +8,8 @@ struct SignInBanner: View {
             signInBanner
         } else if model.needsPassSync {
             passSyncBanner
+        } else if model.needsPassSelection {
+            selectionBanner
         }
     }
 
@@ -22,6 +24,13 @@ struct SignInBanner: View {
         banner(
             title: "Signed in · passes not synced yet",
             detail: "The Disney session is active, but MagicKeyCatcher has not stored the Magic Key party yet. Open the reservation page or tap Detect Passes."
+        )
+    }
+
+    private var selectionBanner: some View {
+        banner(
+            title: "No passes selected",
+            detail: "Verified availability checks the selected Magic Key party together. Select at least one pass on the Passes tab."
         )
     }
 
@@ -49,7 +58,7 @@ struct AvailabilityBadge: View {
 
     var body: some View {
         let title = result?.badgeTitle ?? "Not checked"
-        let verified = result?.source == .verifiedSignedIn && result?.verifiedAvailable == true
+        let verified = result?.source == .verifiedSignedIn && result?.verifiedAvailable == true && result?.isStale != true
         let unverifiedOpen = result?.source == .publicCalendarUnverified && result?.publicCalendarAvailable == true
         Text(title)
             .font(.caption.weight(.semibold))

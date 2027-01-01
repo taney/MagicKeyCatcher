@@ -6,23 +6,22 @@ struct RootView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let useSplit = proxy.size.width >= DuoLayout.twoPaneMinimumWidth
+            let useSplit = DuoLayout.usesSplitLayout(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
             ZStack {
                 FullBleedBackground()
-                compactTabs
-                    .opacity(useSplit ? 0 : 1)
-                    .allowsHitTesting(!useSplit)
-                    .accessibilityHidden(useSplit)
-                splitLayout
-                    .opacity(useSplit ? 1 : 0)
-                    .allowsHitTesting(useSplit)
-                    .accessibilityHidden(!useSplit)
+                if useSplit {
+                    splitLayout
+                } else {
+                    compactTabs
+                }
                 HiddenSessionWebView(webView: session.sessionWebView)
+                    .id(session.webViewEpoch)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: [])
         .background {

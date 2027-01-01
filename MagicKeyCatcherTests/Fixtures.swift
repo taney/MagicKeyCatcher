@@ -2,6 +2,39 @@ import Foundation
 @testable import MagicKeyCatcher
 
 enum Fixtures {
+    /// Create Your Party snapshot: each Imagine Key pass lives in its own shadow root,
+    /// which is how the reservation page renders the party checkboxes.
+    static let createYourPartyShadowHTML = """
+    <!DOCTYPE html>
+    <html><body>
+      <h1>Create Your Party</h1>
+      <p>Magic Key Pass</p>
+      <div id="party">
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-1111"><span>Taney Imagine Key Pass (1111)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-2222"><span>Rocio Imagine Key Pass (2222)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-3333"><span>Blake Imagine Key Pass (3333)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-4444"><span>Cassidy Imagine Key Pass (4444)</span></label>
+          </template>
+        </com-park-pass>
+      </div>
+      <button id="continue">Continue</button>
+    </body></html>
+    """
+
     static let createYourPartyHTML = """
     <html><body>
       <h1>Create Your Party</h1>

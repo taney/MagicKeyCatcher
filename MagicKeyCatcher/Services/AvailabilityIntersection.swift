@@ -8,8 +8,15 @@ enum AvailabilityIntersection {
         preference: ParkPreference
     ) -> Bool {
         guard !selectedVisualIds.isEmpty else { return false }
-        return selectedVisualIds.allSatisfy { visualId in
-            perPassDays[visualId]?.isAvailable(for: preference) == true
+        let days = selectedVisualIds.compactMap { perPassDays[$0] }
+        guard days.count == selectedVisualIds.count else { return false }
+        switch preference {
+        case .either:
+            // Either Park is open only when the whole party shares at least one park.
+            let common = days.dropFirst().reduce(days[0].availableParkIds) { $0.intersection($1.availableParkIds) }
+            return !common.isEmpty
+        case .disneylandPark, .californiaAdventure:
+            return days.allSatisfy { $0.isAvailable(for: preference) }
         }
     }
 
@@ -19,7 +26,7 @@ enum AvailabilityIntersection {
         preference: ParkPreference,
         publicDays: [DayAvailability] = []
     ) -> [DateAvailabilityResult] {
-        let selected = selectedVisualIds.isEmpty ? calendars.map(\.visualId) : selectedVisualIds
+        let selected = selectedVisualIds
         let publicMap = Dictionary(uniqueKeysWithValues: publicDays.map { ($0.date, $0) })
         var dates = Set(calendars.flatMap { $0.days.keys })
         dates.formUnion(publicMap.keys)

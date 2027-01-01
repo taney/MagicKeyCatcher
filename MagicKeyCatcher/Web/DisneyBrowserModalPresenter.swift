@@ -95,6 +95,7 @@ struct DisneyBrowserModalPresenter: UIViewControllerRepresentable {
             // If UIKit dropped the presentation, try again shortly.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak controller, weak host] in
                 guard let self, let controller, let host else { return }
+                guard !self.userInitiatedDismiss, self.model?.isBrowserPresented == true else { return }
                 if self.presented === controller, controller.presentingViewController == nil, !self.userInitiatedDismiss {
                     self.presented = nil
                     guard self.droppedPresentationRetries < 5 else { return }
@@ -152,6 +153,9 @@ struct DisneyBrowserModalPresenter: UIViewControllerRepresentable {
 
         func dismissIfNeeded(from host: UIViewController) {
             guard userInitiatedDismiss else { return }
+            retryScheduled = false
+            busyRetries = 25
+            droppedPresentationRetries = 5
             // The sheet is presented from the top on-screen controller, which may
             // not be this background host, so dismiss the sheet we presented.
             let controller = presented ?? host.presentedViewController
