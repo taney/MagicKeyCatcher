@@ -303,7 +303,7 @@ final class V210RegressionTests: XCTestCase {
         let script = DisneySessionScripts.fetchAvailability(payloadJSON: "{}", v2Query: "")
         XCTAssertTrue(script.contains("method: 'GET'"))
         XCTAssertTrue(script.contains("get-client-token"))
-        XCTAssertTrue(script.contains("fetchWithTimeout"))
+        XCTAssertTrue(script.contains("XMLHttpRequest"))
     }
 
     func testPublicCalendarProductTypeFollowsImagineKeyPass() {

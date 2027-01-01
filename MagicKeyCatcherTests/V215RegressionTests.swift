@@ -124,7 +124,7 @@ final class V215RegressionTests: XCTestCase {
             visualIdsJSON: "[\"pass-1111\",\"pass-2222\",\"pass-3333\",\"pass-4444\"]",
             date: "2027-01-05"
         )
-        XCTAssertTrue(Fixtures.createYourPartyShadowHTML.contains("attachShadow"))
+        XCTAssertTrue(Fixtures.createYourPartyShadowHTML.contains("shadowrootmode"))
         XCTAssertTrue(Fixtures.createYourPartyShadowHTML.contains("Imagine Key Pass (1111)"))
         XCTAssertTrue(Fixtures.createYourPartyShadowHTML.contains("Cassidy"))
         XCTAssertTrue(script.contains("MAX_NODES"))

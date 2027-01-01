@@ -9,22 +9,29 @@ enum Fixtures {
     <html><body>
       <h1>Create Your Party</h1>
       <p>Magic Key Pass</p>
-      <div id="party"></div>
+      <div id="party">
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-1111"><span>Taney Imagine Key Pass (1111)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-2222"><span>Rocio Imagine Key Pass (2222)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-3333"><span>Blake Imagine Key Pass (3333)</span></label>
+          </template>
+        </com-park-pass>
+        <com-park-pass>
+          <template shadowrootmode="open">
+            <label><input type="checkbox" data-visual-id="pass-4444"><span>Cassidy Imagine Key Pass (4444)</span></label>
+          </template>
+        </com-park-pass>
+      </div>
       <button id="continue">Continue</button>
-      <script>
-        const guests = [
-          ['Taney', '1111'],
-          ['Rocio', '2222'],
-          ['Blake', '3333'],
-          ['Cassidy', '4444']
-        ];
-        guests.forEach(function(guest) {
-          const host = document.createElement('com-park-pass');
-          const root = host.attachShadow({ mode: 'open' });
-          root.innerHTML = '<label><input type="checkbox" data-visual-id="pass-' + guest[1] + '"><span>' + guest[0] + ' Imagine Key Pass (' + guest[1] + ')</span></label>';
-          document.getElementById('party').appendChild(host);
-        });
-      </script>
     </body></html>
     """
 
