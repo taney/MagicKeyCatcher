@@ -43,7 +43,7 @@ struct CalendarWatchlistView: View {
             VStack(alignment: .leading, spacing: 16) {
                 SignInBanner()
                 HStack(spacing: 8) {
-                    ForEach(ParkPreference.allCases) { preference in
+                    ForEach(CalendarParkFilter.choices) { preference in
                         Button(preference.shortName) {
                             park = preference
                             model.noteCalendarFilter(preference)

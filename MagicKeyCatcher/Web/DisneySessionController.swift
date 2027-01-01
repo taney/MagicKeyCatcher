@@ -203,7 +203,8 @@ final class DisneySessionController: NSObject, ObservableObject {
         }
         _ = dataStoreResetter.adoptNewStore()
         let cookiesAfter = await dataStoreResetter.disneyCookieCount()
-        diagnosticHandler?("Reset · Disney cookies after wipe · \(cookiesAfter)")
+        diagnosticHandler?("Reset · cookies after wipe · \(cookiesAfter)")
+        diagnosticHandler?("Reset · client token cache cleared")
 
         if liveWebViews {
             try? await Task.sleep(nanoseconds: 350_000_000)
@@ -215,8 +216,8 @@ final class DisneySessionController: NSObject, ObservableObject {
             quickBookInFlight = false
             // Only the hidden session page loads now. The visible browser loads
             // when the user opens sign-in, so two SPAs do not start together.
-            sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
-            browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+            sessionWebView.load(URLRequest(url: DisneyURLs.login, cachePolicy: .reloadIgnoringLocalCacheData))
+            browserWebView.load(URLRequest(url: DisneyURLs.login, cachePolicy: .reloadIgnoringLocalCacheData))
             diagnosticHandler?("Reset · web stack relaunched · memory \(ProcessMemory.footprintMB()) MB")
         }
         acceptsPassCapture = true

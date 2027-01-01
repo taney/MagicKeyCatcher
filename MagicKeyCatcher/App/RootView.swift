@@ -9,14 +9,11 @@ struct RootView: View {
             let useSplit = DuoLayout.usesSplitLayout(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
             ZStack {
                 FullBleedBackground()
-                compactTabs
-                    .opacity(useSplit ? 0 : 1)
-                    .allowsHitTesting(!useSplit)
-                    .accessibilityHidden(useSplit)
-                splitLayout
-                    .opacity(useSplit ? 1 : 0)
-                    .allowsHitTesting(useSplit)
-                    .accessibilityHidden(!useSplit)
+                if useSplit {
+                    splitLayout
+                } else {
+                    compactTabs
+                }
                 HiddenSessionWebView(webView: session.sessionWebView)
                     .id(session.webViewEpoch)
                     .frame(width: 1, height: 1)

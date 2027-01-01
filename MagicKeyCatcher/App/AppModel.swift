@@ -307,6 +307,7 @@ final class AppModel: ObservableObject {
     func handleScenePhase(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            guard !isClearingSession else { return }
             startForegroundPolling()
             Task { await refresh(reason: "foreground") }
         case .background:
@@ -513,6 +514,10 @@ final class AppModel: ObservableObject {
     /// Runs an availability check immediately (Check Now, pull-to-refresh, Watch Today).
     /// Waits for any in-flight check, bypasses the poll interval, and restarts the countdown.
     func checkNow(reason: String) async {
+        if isClearingSession {
+            activityLog.record("Skipped poll · reset in progress")
+            return
+        }
         if isBrowserPresented && !DisneyBrowserModalPresenter.Coordinator.isBrowserOnScreen() {
             // The browser flag was left set although no sheet is on screen.
             activityLog.record("Cleared a stale Disney browser flag before \(reason)")
@@ -541,6 +546,10 @@ final class AppModel: ObservableObject {
             activityLog.record("Cleared a stale Disney browser flag before \(reason)", verbose: true)
             isBrowserPresented = false
             session.setBrowserVisible(false)
+        }
+        if isClearingSession {
+            activityLog.record("Skipped poll · reset in progress")
+            return
         }
         if isBrowserPresented && reason != "browser-dismissed" {
             noteBrowserCaptureOrRefresh()
@@ -772,6 +781,8 @@ final class AppModel: ObservableObject {
         // Cancel in-flight checks before any await. A cookie count must not let
         // a check that started before reset write a verified result afterward.
         checkGeneration += 1
+        pollTask?.cancel()
+        pollTask = nil
         let cookiesBefore = await session.cookieNamesForTesting().count
         activityLog.record("Clear Cookies & Reset Session requested · cookies before \(cookiesBefore)")
         isRefreshing = false
@@ -801,10 +812,15 @@ final class AppModel: ObservableObject {
         }
         store.saveWatchlist(watchlist)
         let cookiesAfter = await session.cookieNamesForTesting().count
-        activityLog.record("Disney cookies, website data, and synced passes cleared · cookies after \(cookiesAfter) · pass selection kept for the next sign-in")
+        activityLog.record("Reset · cookies after wipe · \(cookiesAfter)")
+        if cookiesAfter > 0 || session.isSignedIn || !session.detectedPasses.isEmpty {
+            activityLog.record("Reset error · session still present · cookies \(cookiesAfter) · signedIn \(session.isSignedIn) · passes \(session.detectedPasses.count)")
+        }
+        activityLog.record("Reset complete")
+        if session.liveWebViews {
+            restartForegroundPolling()
+        }
         if openSignIn {
-            // The reset alert promises a fresh Disney sign-in. Present it after
-            // the old web views and data store are gone.
             try? await Task.sleep(nanoseconds: 300_000_000)
             presentBrowser()
             activityLog.record("Reset · presenting fresh Disney sign-in")

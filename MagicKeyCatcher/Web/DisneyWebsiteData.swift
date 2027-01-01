@@ -125,10 +125,25 @@ enum DisneyWebsiteData {
     }
 
     static func wipe(_ store: WKWebsiteDataStore) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
-                continuation.resume()
+        let finished = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { @MainActor in
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {
+                        continuation.resume()
+                    }
+                }
+                return true
             }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if !finished {
+            // The caller logs the timeout through the cookie count that follows.
         }
         let cookies = await allCookies(in: store)
         for cookie in cookies where isDisneyCookie(cookie) || true {

@@ -3,6 +3,7 @@ import Foundation
 enum DisneyURLs {
     static let origin = "https://disneyland.disney.go.com"
     static let selectParty = URL(string: "https://disneyland.disney.go.com/entry-reservation/add/select-party")!
+    static let login = URL(string: "https://disneyland.disney.go.com/login/")!
     static let publicCalendarBase = "https://disneyland.disney.go.com/passes/blockout-dates/api/get-availability/"
     static let availabilityV3 = "https://cme-dlr.wdprapps.disney.com/availability/api/v3/availabilities"
     static let availabilityV2 = "https://cme-dlr.wdprapps.disney.com/availability/api/v2/availabilities/"

@@ -15,6 +15,11 @@ enum ParkAvailabilityLabel: String, Equatable {
     case both = "Both"
 }
 
+enum CalendarParkFilter {
+    /// DL, DCA, and one Either. The calendar filter must not repeat Either.
+    static let choices: [ParkPreference] = [.disneylandPark, .californiaAdventure, .either]
+}
+
 enum CalendarAvailability {
     static func kind(
         date: String,
