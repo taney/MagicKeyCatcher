@@ -83,14 +83,15 @@ final class AppModel: ObservableObject {
         self.session = DisneySessionController(liveWebViews: liveSession)
         self.settings = store.loadSettings()
         let loadedWatchlist = store.loadWatchlist()
-        self.watchlist = WatchlistMerge.merged(WatchlistPruner.prune(loadedWatchlist))
-        if self.watchlist.count != loadedWatchlist.count {
-            store.saveWatchlist(self.watchlist)
-        }
+        let mergedWatchlist = WatchlistMerge.merged(WatchlistPruner.prune(loadedWatchlist))
+        self.watchlist = mergedWatchlist
         let loadedPasses = store.loadPasses()
         self.passes = PassCaptureParser.deduplicated(loadedPasses)
         if self.passes.count != loadedPasses.count {
             store.savePasses(self.passes)
+        }
+        if mergedWatchlist.count != loadedWatchlist.count {
+            store.saveWatchlist(mergedWatchlist)
         }
         restoreLastCheck()
         if let cached = store.loadCalendarCache(productType: calendarProductType) {
