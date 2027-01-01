@@ -22,6 +22,7 @@ final class V216RegressionTests: XCTestCase {
         XCTAssertEqual(WatchlistMerge.label(preference: .either, availableParks: ["DLR_CA"]), "DCA available")
     }
 
+    @MainActor
     func testAddWatchDoesNotDuplicateADate() {
         let suite = "mkc.v216.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
