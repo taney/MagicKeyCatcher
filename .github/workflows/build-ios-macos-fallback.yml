@@ -242,6 +242,8 @@ jobs:
           if-no-files-found: error
 
   release:
+    # Manual fallback builds upload an artifact only. A GitHub Release stays gated.
+    if: false
     needs: build
     runs-on: ubuntu-latest
     permissions:
