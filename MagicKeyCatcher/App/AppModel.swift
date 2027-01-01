@@ -639,7 +639,9 @@ final class AppModel: ObservableObject {
                 }
             }
             var resultsByDate: [String: DateAvailabilityResult] = [:]
-            let preferences = Set(watchlist.map(\.parkPreference) + [settings.defaultParkPreference])
+            // Calendar filters read DL, DCA, and Either separately. Store every
+            // preference so a single-park view does not fall back to the public calendar.
+            let preferences = Set(ParkPreference.allCases)
             for preference in preferences {
                 let results = AvailabilityIntersection.intersect(
                     calendars: calendars,

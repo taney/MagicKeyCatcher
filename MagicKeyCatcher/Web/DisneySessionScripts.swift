@@ -365,8 +365,27 @@ enum DisneySessionScripts {
             const tail = idDigits.length >= 4 ? idDigits.slice(-4) : '';
             return !!tail && text.indexOf(tail) !== -1;
           }
+          function roots() {
+            const found = [document];
+            const walk = (root) => {
+              const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+              nodes.forEach((node) => {
+                if (node.shadowRoot) {
+                  found.push(node.shadowRoot);
+                  walk(node.shadowRoot);
+                }
+              });
+            };
+            walk(document);
+            (window.__mkcClosedRoots || []).forEach((root) => { found.push(root); walk(root); });
+            return found;
+          }
           function partyBoxes() {
-            return Array.from(document.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
+            const boxes = [];
+            roots().forEach((root) => {
+              root.querySelectorAll('input[type="checkbox"], [role="checkbox"], com-checkbox').forEach((box) => boxes.push(box));
+            });
+            return boxes;
           }
           function checked(box) {
             return !!(box.checked || box.getAttribute('aria-checked') === 'true');
@@ -376,7 +395,11 @@ enum DisneySessionScripts {
             return ((root && root.innerText) || '') + ' ' + (box.value || '') + ' ' + (box.getAttribute('data-visual-id') || '');
           }
           function calendarDay() {
-            return document.querySelector('com-calendar-date[slot="' + targetDate + '"]');
+            for (const root of roots()) {
+              const day = root.querySelector('com-calendar-date[slot="' + targetDate + '"]');
+              if (day) return day;
+            }
+            return null;
           }
           async function jumpToDate() {
             for (let attempt = 0; attempt < 16; attempt++) {
@@ -395,12 +418,12 @@ enum DisneySessionScripts {
           if (calendarDay()) { return await jumpToDate(); }
 
           let boxes = [];
-          for (let attempt = 0; attempt < 20; attempt++) {
+          for (let attempt = 0; attempt < 40; attempt++) {
             boxes = partyBoxes();
             const text = (document.body && document.body.innerText) || '';
             if (boxes.length && /create your party|magic key pass/i.test(text)) { break; }
             if (calendarDay()) { return await jumpToDate(); }
-            await sleep(300);
+            await sleep(400);
           }
           boxes = partyBoxes();
           if (!boxes.length) {
@@ -423,10 +446,14 @@ enum DisneySessionScripts {
             return fail('select', 'The selected passes did not stay checked. Tick them yourself, then continue.');
           }
 
-          const next = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((el) => {
-            const label = (el.innerText || '').trim();
-            const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
-            return !disabled && /^(next|continue)$/i.test(label);
+          let next = null;
+          roots().some((root) => {
+            next = Array.from(root.querySelectorAll('button, a, [role="button"], com-button')).find((el) => {
+              const label = (el.innerText || el.textContent || '').trim();
+              const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+              return !disabled && /^(next|continue)$/i.test(label);
+            });
+            return !!next;
           });
           if (!next) {
             return fail('party', 'Passes are selected. Tap Next on the Disney page to choose the date.');

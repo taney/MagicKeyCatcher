@@ -291,6 +291,8 @@ final class V210RegressionTests: XCTestCase {
         XCTAssertTrue(script.contains("if (!checked(box)) { box.click(); }"))
         XCTAssertFalse(script.contains("looksLikePass"))
         XCTAssertTrue(script.contains("The party page did not finish loading"))
+        XCTAssertTrue(script.contains("shadowRoot"))
+        XCTAssertTrue(script.contains("com-checkbox"))
     }
 
     func testClientTokenGETPathIsUnchanged() {

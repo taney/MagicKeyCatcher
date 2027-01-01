@@ -321,13 +321,38 @@ final class DisneySessionController: NSObject, ObservableObject {
         ensureBrowserReady()
         await waitUntilBrowserSettled()
         let idsJSON = (try? String(data: JSONSerialization.data(withJSONObject: visualIds), encoding: .utf8)) ?? "[]"
-        let raw = try? await browserWebView.callAsyncJavaScript(
-            "return await \(DisneySessionScripts.quickBook(visualIdsJSON: idsJSON, date: date))",
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
-        )
-        let result = Self.quickBookResult(raw)
+        var raw: Any?
+        do {
+            raw = try await AsyncTimeout.run(seconds: 28, label: "Quick Book") {
+                try await self.browserWebView.callAsyncJavaScript(
+                    "return await \(DisneySessionScripts.quickBook(visualIdsJSON: idsJSON, date: date))",
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                )
+            }
+        } catch {
+            raw = nil
+        }
+        var result = Self.quickBookResult(raw)
+        if !result.ok {
+            // A slow party page can finish after the first pass. Try once more
+            // before leaving the user on Create Your Party.
+            await waitUntilBrowserSettled()
+            do {
+                raw = try await AsyncTimeout.run(seconds: 28, label: "Quick Book retry") {
+                    try await self.browserWebView.callAsyncJavaScript(
+                        "return await \(DisneySessionScripts.quickBook(visualIdsJSON: idsJSON, date: date))",
+                        arguments: [:],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                }
+                result = Self.quickBookResult(raw)
+            } catch {
+                result = (false, "Could not jump automatically. Select the passes on this page, then continue.")
+            }
+        }
         await captureVisibleBrowserState()
         if result.ok {
             syncStatus = "Jumped to \(date). Confirm the reservation on the Disney page."

@@ -33,14 +33,24 @@ enum CalendarAvailability {
             return .blockedOut
         }
 
-        if let verified, verified.source == .verifiedSignedIn, verified.parkPreference == preference {
-            if verified.verifiedAvailable {
+        if let verified, verified.source == .verifiedSignedIn {
+            let parkOpen: Bool
+            if preference == .either || verified.parkPreference == preference {
+                parkOpen = verified.verifiedAvailable
+            } else {
+                // An Either result lists the parks the whole party can book.
+                // A day that is Both under Either is open for DL and for DCA.
+                parkOpen = verified.verifiedAvailable && verified.availableParks.contains(preference.rawValue)
+            }
+            if parkOpen {
                 return .available(parks: label(for: Set(verified.availableParks), preference: preference))
             }
-            if statuses.contains(where: \.blocked) && !day.isAvailable(for: preference) {
-                return .blockedOut
+            if verified.parkPreference == preference || verified.parkPreference == .either {
+                if statuses.contains(where: \.blocked) && !day.isAvailable(for: preference) {
+                    return .blockedOut
+                }
+                return .soldOut
             }
-            return .soldOut
         }
 
         if day.isAvailable(for: preference) {

@@ -244,7 +244,18 @@ struct CalendarWatchlistView: View {
     }
 
     private func currentResult(for day: String) -> DateAvailabilityResult? {
-        model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"] ?? model.result(for: day, park: park)
+        verifiedResult(for: day) ?? model.result(for: day, park: park)
+    }
+
+    private func verifiedResult(for day: String) -> DateAvailabilityResult? {
+        if let exact = model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"], exact.source == .verifiedSignedIn {
+            return exact
+        }
+        // Older snapshots may only contain the Either result. Use it when it
+        // names the park the current filter is showing.
+        return model.snapshot?.resultsByDate.values.first {
+            $0.date == day && $0.source == .verifiedSignedIn && ($0.parkPreference == park || $0.parkPreference == .either)
+        }
     }
 
     private func dayKind(for day: String) -> CalendarDayKind {
@@ -252,7 +263,7 @@ struct CalendarWatchlistView: View {
             date: day,
             day: model.calendarDay(for: day),
             preference: park,
-            verified: model.snapshot?.resultsByDate["\(day)|\(park.rawValue)"],
+            verified: verifiedResult(for: day),
             loading: model.isLoadingCalendar
         )
     }
