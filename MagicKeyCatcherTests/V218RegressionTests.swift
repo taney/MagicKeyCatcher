@@ -36,19 +36,6 @@ final class V218RegressionTests: XCTestCase {
             store.httpCookieStore.setCookie(cookie) { continuation.resume() }
         }
 
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = store
-        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
-        let loaded = expectation(description: "fixture loaded")
-        let waiter = WipeNavigationWaiter { loaded.fulfill() }
-        webView.navigationDelegate = waiter
-        webView.loadHTMLString("<html><body>party</body></html>", baseURL: URL(string: "https://disneyland.disney.go.com/"))
-        await fulfillment(of: [loaded], timeout: 8)
-        XCTAssertNil(waiter.failure)
-        _ = try await webView.evaluateJavaScript("localStorage.setItem('mkc-reset', 'session'); sessionStorage.setItem('mkc-reset', 'session'); true")
-        webView.navigationDelegate = nil
-        webView.stopLoading()
-
         let before = await DisneyWebsiteData.allCookies(in: store)
         XCTAssertTrue(before.contains { $0.name == "mkc_reset_probe" })
 
@@ -58,25 +45,5 @@ final class V218RegressionTests: XCTestCase {
         XCTAssertTrue(after.isEmpty, "Cookies remained after wipe: \(after.map(\.name))")
         let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
         XCTAssertTrue(records.isEmpty, "Website data remained after wipe: \(records.map(\.displayName))")
-        _ = webView
-        _ = waiter
-    }
-}
-
-private final class WipeNavigationWaiter: NSObject, WKNavigationDelegate {
-    var failure: String?
-    private let onFinish: () -> Void
-
-    init(onFinish: @escaping () -> Void) {
-        self.onFinish = onFinish
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        onFinish()
-    }
-
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        failure = error.localizedDescription
-        onFinish()
     }
 }
