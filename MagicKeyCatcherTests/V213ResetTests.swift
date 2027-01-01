@@ -91,7 +91,9 @@ final class V213ResetTests: XCTestCase {
         XCTAssertEqual(session.processTerminationCount, 0)
         XCTAssertEqual(session.retiredWebViewCount, 4)
         XCTAssertEqual(store.defaultWipeCount, 2)
-        XCTAssertEqual(store.identifiedWipeCount, 2)
+        // The first reset starts on the default store, so only the second reset
+        // has an identified store to wipe and remove.
+        XCTAssertEqual(store.identifiedWipeCount, 1)
         XCTAssertEqual(store.removedIdentifiers, [firstIdentifier])
         XCTAssertNotEqual(store.currentIdentifier, firstIdentifier)
         XCTAssertEqual(store.adoptedIdentifiers.count, 2)
