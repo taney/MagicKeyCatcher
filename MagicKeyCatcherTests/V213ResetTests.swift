@@ -3,25 +3,61 @@ import XCTest
 @testable import MagicKeyCatcher
 
 @MainActor
+private final class FakeDisneyDataStore: DisneyDataStoreResetting {
+    var currentIdentifier: UUID?
+    var wipesDefaultStore = true
+    private(set) var defaultWipeCount = 0
+    private(set) var identifiedWipeCount = 0
+    private(set) var removedIdentifiers: [UUID] = []
+    private(set) var adoptedIdentifiers: [UUID] = []
+    private var cookiesByStore: [String: Set<String>] = ["default": []]
+
+    private var activeKey: String {
+        currentIdentifier?.uuidString ?? "default"
+    }
+
+    func wipeDefaultStore() async {
+        defaultWipeCount += 1
+        cookiesByStore["default"] = []
+    }
+
+    func wipeIdentifiedStore(_ identifier: UUID) async {
+        identifiedWipeCount += 1
+        cookiesByStore[identifier.uuidString] = []
+    }
+
+    func removeIdentifiedStore(_ identifier: UUID) async {
+        removedIdentifiers.append(identifier)
+        cookiesByStore[identifier.uuidString] = nil
+    }
+
+    func adoptNewStore() -> UUID {
+        let identifier = UUID()
+        currentIdentifier = identifier
+        adoptedIdentifiers.append(identifier)
+        cookiesByStore[identifier.uuidString] = []
+        return identifier
+    }
+
+    func cookieNames() async -> [String] {
+        Array(cookiesByStore[activeKey] ?? [])
+    }
+
+    func setCookie(_ cookie: HTTPCookie) async {
+        var names = cookiesByStore[activeKey] ?? []
+        names.insert(cookie.name)
+        cookiesByStore[activeKey] = names
+    }
+}
+
+@MainActor
 final class V213ResetTests: XCTestCase {
     func testResetTwiceClearsCookiesAndDoesNotTerminateTheWebProcess() async throws {
-        let suite = "mkc.v213.store.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        let previousDefaults = DisneyWebsiteData.defaults
-        let previousWipeDefault = DisneyWebsiteData.wipesDefaultStore
-        DisneyWebsiteData.defaults = defaults
-        // The test host already has web views on the default store. Wiping that
-        // store from this test terminates the host process.
-        DisneyWebsiteData.wipesDefaultStore = false
-        _ = DisneyWebsiteData.adoptNewStore()
-        defer {
-            DisneyWebsiteData.defaults = previousDefaults
-            DisneyWebsiteData.wipesDefaultStore = previousWipeDefault
-            defaults.removePersistentDomain(forName: suite)
-        }
+        let finished = expectation(description: "reset twice without WebKit")
+        let store = FakeDisneyDataStore()
+        let session = DisneySessionController(liveWebViews: false)
+        session.dataStoreResetter = store
 
-        let session = DisneySessionController(liveWebViews: true)
         let cookie = try XCTUnwrap(HTTPCookie(properties: [
             .domain: "disneyland.disney.go.com",
             .path: "/",
@@ -35,24 +71,33 @@ final class V213ResetTests: XCTestCase {
         XCTAssertTrue(planted.contains("mkc_reset_probe"))
 
         await session.clearWebsiteDataAndReset()
-        try await Task.sleep(nanoseconds: 1_500_000_000)
         let afterFirst = await session.cookieNamesForTesting()
         XCTAssertFalse(afterFirst.contains("mkc_reset_probe"))
         XCTAssertTrue(afterFirst.isEmpty, "Cookies remained after the first reset: \(afterFirst)")
         XCTAssertEqual(session.processTerminationCount, 0)
-        XCTAssertNotNil(DisneyWebsiteData.currentIdentifier)
+        XCTAssertEqual(session.retiredWebViewCount, 2)
+        XCTAssertEqual(store.defaultWipeCount, 1)
+        XCTAssertNotNil(store.currentIdentifier)
 
         await session.setCookieForTesting(cookie)
         let plantedAgain = await session.cookieNamesForTesting()
         XCTAssertTrue(plantedAgain.contains("mkc_reset_probe"))
-        let firstIdentifier = DisneyWebsiteData.currentIdentifier
+        let firstIdentifier = try XCTUnwrap(store.currentIdentifier)
 
         await session.clearWebsiteDataAndReset()
-        try await Task.sleep(nanoseconds: 1_500_000_000)
         let afterSecond = await session.cookieNamesForTesting()
         XCTAssertFalse(afterSecond.contains("mkc_reset_probe"))
         XCTAssertTrue(afterSecond.isEmpty, "Cookies remained after the second reset: \(afterSecond)")
         XCTAssertEqual(session.processTerminationCount, 0)
-        XCTAssertNotEqual(DisneyWebsiteData.currentIdentifier, firstIdentifier)
+        XCTAssertEqual(session.retiredWebViewCount, 4)
+        XCTAssertEqual(store.defaultWipeCount, 2)
+        XCTAssertEqual(store.identifiedWipeCount, 2)
+        XCTAssertEqual(store.removedIdentifiers, [firstIdentifier])
+        XCTAssertNotEqual(store.currentIdentifier, firstIdentifier)
+        XCTAssertEqual(store.adoptedIdentifiers.count, 2)
+        XCTAssertTrue(LiveDisneyDataStore().wipesDefaultStore, "Production reset must still wipe the default store")
+
+        finished.fulfill()
+        await fulfillment(of: [finished], timeout: 10)
     }
 }

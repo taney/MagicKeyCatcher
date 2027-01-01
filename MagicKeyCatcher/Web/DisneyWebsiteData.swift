@@ -5,6 +5,54 @@ import WebKit
 /// A missing identifier means the pre-reset default store, so an upgrade does
 /// not sign the user out. Each reset moves to a new identified store and
 /// deletes the previous one.
+/// Reset steps that touch WebKit. Tests inject a fake so CI never waits on a
+/// simulator data-store callback.
+@MainActor
+protocol DisneyDataStoreResetting: AnyObject {
+    var currentIdentifier: UUID? { get }
+    var wipesDefaultStore: Bool { get }
+    func wipeDefaultStore() async
+    func wipeIdentifiedStore(_ identifier: UUID) async
+    func removeIdentifiedStore(_ identifier: UUID) async
+    func adoptNewStore() -> UUID
+    func cookieNames() async -> [String]
+    func setCookie(_ cookie: HTTPCookie) async
+}
+
+@MainActor
+final class LiveDisneyDataStore: DisneyDataStoreResetting {
+    var currentIdentifier: UUID? { DisneyWebsiteData.currentIdentifier }
+    var wipesDefaultStore: Bool { DisneyWebsiteData.wipesDefaultStore }
+
+    func wipeDefaultStore() async {
+        await DisneyWebsiteData.wipe(.default())
+    }
+
+    func wipeIdentifiedStore(_ identifier: UUID) async {
+        await DisneyWebsiteData.wipe(WKWebsiteDataStore(forIdentifier: identifier))
+    }
+
+    func removeIdentifiedStore(_ identifier: UUID) async {
+        await DisneyWebsiteData.removeStore(identifier: identifier)
+    }
+
+    func adoptNewStore() -> UUID {
+        DisneyWebsiteData.adoptNewStore()
+    }
+
+    func cookieNames() async -> [String] {
+        await DisneyWebsiteData.cookieNames()
+    }
+
+    func setCookie(_ cookie: HTTPCookie) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DisneyWebsiteData.activeStore().httpCookieStore.setCookie(cookie) {
+                continuation.resume()
+            }
+        }
+    }
+}
+
 enum DisneyWebsiteData {
     static let identifierKey = "mkc.disney.datastore.id"
     static var defaults: UserDefaults = .standard

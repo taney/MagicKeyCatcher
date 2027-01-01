@@ -18,6 +18,10 @@ final class DisneySessionController: NSObject, ObservableObject {
     let liveWebViews: Bool
     /// Test seam: return party calendars without touching WebKit or Disney.
     var availabilityFetchOverride: (([MagicKeyPass], String, String) async throws -> [PassCalendar])?
+    /// Test seam: replace the WebKit data-store wipe with a fake.
+    var dataStoreResetter: DisneyDataStoreResetting = LiveDisneyDataStore()
+    /// Counts web views retired before a reset wipe. Tests read this.
+    private(set) var retiredWebViewCount = 0
     private var storedSessionWebView: WKWebView?
     private var storedBrowserWebView: WKWebView?
     private var sessionLoadContinuation: CheckedContinuation<Void, Never>?
@@ -139,48 +143,58 @@ final class DisneySessionController: NSObject, ObservableObject {
         captureDiagnostics = "Session cleared"
         syncStatus = "Sign in to sync passes"
 
-        guard liveWebViews else {
+        // Offline tests inject a fake resetter. Without one, they must not touch
+        // the process-wide WebKit store.
+        let usesFakeResetter = !(dataStoreResetter is LiveDisneyDataStore)
+        guard liveWebViews || usesFakeResetter else {
             acceptsPassCapture = true
             return
         }
 
-        // Drop every live web view before touching a data store. A store wipe
-        // while any view still uses that store terminates the next page.
-        webViewsSuspended = true
-        let retiring = [storedSessionWebView, storedBrowserWebView, resetPlaceholderWebView].compactMap { $0 }
-        tearDownWebViews()
-        resetPlaceholderWebView = nil
-        webViewEpoch += 1
-        await Task.yield()
-        try? await Task.sleep(nanoseconds: 350_000_000)
-        retiring.forEach { webView in
-            webView.stopLoading()
-            webView.removeFromSuperview()
+        if liveWebViews {
+            // Drop every live web view before touching a data store. A store wipe
+            // while any view still uses that store terminates the next page.
+            webViewsSuspended = true
+            let retiring = [storedSessionWebView, storedBrowserWebView, resetPlaceholderWebView].compactMap { $0 }
+            retiredWebViewCount += retiring.count
+            tearDownWebViews()
+            resetPlaceholderWebView = nil
+            webViewEpoch += 1
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            retiring.forEach { webView in
+                webView.stopLoading()
+                webView.removeFromSuperview()
+            }
+        } else {
+            retiredWebViewCount += 2
         }
 
-        let previousIdentifier = DisneyWebsiteData.currentIdentifier
-        if DisneyWebsiteData.wipesDefaultStore {
-            await DisneyWebsiteData.wipe(.default())
+        let previousIdentifier = dataStoreResetter.currentIdentifier
+        if dataStoreResetter.wipesDefaultStore {
+            await dataStoreResetter.wipeDefaultStore()
         }
         if let previousIdentifier {
-            await DisneyWebsiteData.wipe(WKWebsiteDataStore(forIdentifier: previousIdentifier))
+            await dataStoreResetter.wipeIdentifiedStore(previousIdentifier)
         }
         clearAppCookieState()
         if let previousIdentifier {
-            await DisneyWebsiteData.removeStore(identifier: previousIdentifier)
+            await dataStoreResetter.removeIdentifiedStore(previousIdentifier)
         }
-        _ = DisneyWebsiteData.adoptNewStore()
-        // Removal can finish before the old WebContent processes exit.
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        _ = dataStoreResetter.adoptNewStore()
 
-        webViewsSuspended = false
-        recreateWebViews()
-        browserAutomaticLoads = 0
-        browserProcessReloads = 0
-        browserLoadInFlight = false
-        quickBookInFlight = false
-        sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
-        browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        if liveWebViews {
+            // Removal can finish before the old WebContent processes exit.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            webViewsSuspended = false
+            recreateWebViews()
+            browserAutomaticLoads = 0
+            browserProcessReloads = 0
+            browserLoadInFlight = false
+            quickBookInFlight = false
+            sessionWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+            browserWebView.load(URLRequest(url: DisneyURLs.selectParty, cachePolicy: .reloadIgnoringLocalCacheData))
+        }
         acceptsPassCapture = true
     }
 
@@ -216,17 +230,11 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     /// Test seam: plant a cookie in the active Disney data store.
     func setCookieForTesting(_ cookie: HTTPCookie) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            Task { @MainActor in
-                DisneyWebsiteData.activeStore().httpCookieStore.setCookie(cookie) {
-                    continuation.resume()
-                }
-            }
-        }
+        await dataStoreResetter.setCookie(cookie)
     }
 
     func cookieNamesForTesting() async -> [String] {
-        await DisneyWebsiteData.cookieNames()
+        await dataStoreResetter.cookieNames()
     }
 
     private func recreateWebViews() {
