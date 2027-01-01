@@ -12,6 +12,8 @@ final class DisneySessionController: NSObject, ObservableObject {
     @Published private(set) var captureDiagnostics = "No scan yet"
     @Published private(set) var webViewEpoch = 0
     @Published private(set) var lastAvailabilityDiagnostic: AvailabilityDiagnostic?
+    /// Incremented when a Disney web view's content process dies. Reset tests read this.
+    private(set) var processTerminationCount = 0
 
     let liveWebViews: Bool
     /// Test seam: return party calendars without touching WebKit or Disney.
@@ -54,7 +56,9 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     private func resetPlaceholder() -> WKWebView {
         if let resetPlaceholderWebView { return resetPlaceholderWebView }
-        let webView = WKWebView(frame: .zero)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = false
         webView.backgroundColor = .clear
         resetPlaceholderWebView = webView
@@ -140,29 +144,34 @@ final class DisneySessionController: NSObject, ObservableObject {
             return
         }
 
-        // Drop the live web views before touching the data store. Wiping while
-        // the old views are still mounted terminates the next page about a
-        // second after it appears.
+        // Drop every live web view before touching a data store. A store wipe
+        // while any view still uses that store terminates the next page.
         webViewsSuspended = true
+        let retiring = [storedSessionWebView, storedBrowserWebView, resetPlaceholderWebView].compactMap { $0 }
         tearDownWebViews()
+        resetPlaceholderWebView = nil
         webViewEpoch += 1
         await Task.yield()
-
-        let dataStore = WKWebsiteDataStore.default()
-        await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        await wipeCookies(in: dataStore)
-        if let cookies = HTTPCookieStorage.shared.cookies {
-            for cookie in cookies {
-                HTTPCookieStorage.shared.deleteCookie(cookie)
-            }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        retiring.forEach { webView in
+            webView.stopLoading()
+            webView.removeFromSuperview()
         }
-        URLCache.shared.removeAllCachedResponses()
-        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
-        // The removal callback can return before WebContent processes exit.
-        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        let previousIdentifier = DisneyWebsiteData.currentIdentifier
+        await DisneyWebsiteData.wipe(.default())
+        if let previousIdentifier {
+            await DisneyWebsiteData.wipe(WKWebsiteDataStore(forIdentifier: previousIdentifier))
+        }
+        clearAppCookieState()
+        if let previousIdentifier {
+            await DisneyWebsiteData.removeStore(identifier: previousIdentifier)
+        }
+        _ = DisneyWebsiteData.adoptNewStore()
+        // Removal can finish before the old WebContent processes exit.
+        try? await Task.sleep(nanoseconds: 350_000_000)
 
         webViewsSuspended = false
-        resetPlaceholderWebView = nil
         recreateWebViews()
         browserAutomaticLoads = 0
         browserProcessReloads = 0
@@ -173,35 +182,47 @@ final class DisneySessionController: NSObject, ObservableObject {
         acceptsPassCapture = true
     }
 
-    private func wipeCookies(in dataStore: WKWebsiteDataStore) async {
-        let cookieStore = dataStore.httpCookieStore
-        let remaining: [HTTPCookie] = await withCheckedContinuation { continuation in
-            cookieStore.getAllCookies { continuation.resume(returning: $0) }
-        }
-        for cookie in remaining {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                cookieStore.delete(cookie) { continuation.resume() }
+    private func clearAppCookieState() {
+        if let cookies = HTTPCookieStorage.shared.cookies {
+            for cookie in cookies {
+                HTTPCookieStorage.shared.deleteCookie(cookie)
             }
         }
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        URLCache.shared.removeAllCachedResponses()
     }
 
     private func tearDownWebViews() {
         resumeSessionLoad()
         resumeBrowserLoad()
-        if let storedSessionWebView {
-            storedSessionWebView.stopLoading()
-            storedSessionWebView.navigationDelegate = nil
-            storedSessionWebView.uiDelegate = nil
-            storedSessionWebView.configuration.userContentController.removeScriptMessageHandler(forName: "mkcCapture")
-        }
-        if let storedBrowserWebView {
-            storedBrowserWebView.stopLoading()
-            storedBrowserWebView.navigationDelegate = nil
-            storedBrowserWebView.uiDelegate = nil
-            storedBrowserWebView.configuration.userContentController.removeScriptMessageHandler(forName: "mkcCapture")
-        }
+        retire(storedSessionWebView)
+        retire(storedBrowserWebView)
+        retire(resetPlaceholderWebView)
         storedSessionWebView = nil
         storedBrowserWebView = nil
+    }
+
+    private func retire(_ webView: WKWebView?) {
+        guard let webView else { return }
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeAllUserScripts()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        webView.removeFromSuperview()
+    }
+
+    /// Test seam: plant a cookie in the active Disney data store.
+    func setCookieForTesting(_ cookie: HTTPCookie) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DisneyWebsiteData.activeStore().httpCookieStore.setCookie(cookie) {
+                continuation.resume()
+            }
+        }
+    }
+
+    func cookieNamesForTesting() async -> [String] {
+        await DisneyWebsiteData.cookieNames()
     }
 
     private func recreateWebViews() {
@@ -612,7 +633,7 @@ final class DisneySessionController: NSObject, ObservableObject {
 
     private static func makeWebView(handler: WKScriptMessageHandler) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = DisneyWebsiteData.activeStore()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         let userScript = WKUserScript(
@@ -676,6 +697,7 @@ extension DisneySessionController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        processTerminationCount += 1
         guard !webViewsSuspended else { return }
         if webView === storedBrowserWebView {
             browserLoadInFlight = false
@@ -745,7 +767,7 @@ enum CookieSync {
     @MainActor
     static func syncFromWebView() async {
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            DisneyWebsiteData.activeStore().httpCookieStore.getAllCookies { cookies in
                 continuation.resume(returning: cookies)
             }
         }
@@ -755,7 +777,7 @@ enum CookieSync {
     @MainActor
     static func hasSignedInDisneyCookie() async -> Bool {
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            DisneyWebsiteData.activeStore().httpCookieStore.getAllCookies { cookies in
                 continuation.resume(returning: cookies)
             }
         }

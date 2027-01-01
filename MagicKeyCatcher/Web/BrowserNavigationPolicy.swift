@@ -5,7 +5,7 @@ import Foundation
 /// or has used up its automatic attempt budget.
 enum BrowserNavigationPolicy {
     static let maxAutomaticLoads = 2
-    static let maxProcessReloads = 2
+    static let maxProcessReloads = 1
 
     static func normalized(_ url: URL?) -> String {
         guard let url else { return "" }

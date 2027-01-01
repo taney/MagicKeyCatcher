@@ -734,6 +734,8 @@ final class AppModel: ObservableObject {
         if isBrowserPresented {
             dismissBrowserFromUser()
             bookingDate = nil
+            // Let the sheet leave the hierarchy before the web views are retired.
+            try? await Task.sleep(nanoseconds: 400_000_000)
         }
         await session.clearWebsiteDataAndReset()
         passes = []
